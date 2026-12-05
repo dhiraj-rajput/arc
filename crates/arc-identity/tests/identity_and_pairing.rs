@@ -395,9 +395,14 @@ fn storage_fallbacks_memory_store_corrupt_files_and_backup_errors() -> TestResul
     assert!(!format!("{age_store:?}").contains("secret-pw"));
     assert!(age_store.path().ends_with("id.key.age"));
 
-    // Empty 0-byte keyfile rejected as corrupt.
+    // Empty 0-byte keyfile (with private 0600 mode on Unix) rejected as corrupt.
     let empty_file = dir.path().join("empty.key.age");
     fs::write(&empty_file, b"")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&empty_file, fs::Permissions::from_mode(0o600))?;
+    }
     assert!(matches!(
         AgeFileKeyStore::new(empty_file, "pw")?.load_identity(),
         Err(IdentityError::KeyStoreCorrupt { .. })
