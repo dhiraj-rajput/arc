@@ -480,6 +480,6 @@ fn trust_mode_labels_unknown_targets_and_serialization_edges() -> TestResult {
     assert!(!trust.revocations().is_identity_revoked(&a_id_pub));
     assert_ne!(format!("{a_id:?}"), "");
     assert_ne!(arc_identity::short_tag(&a_id_pub), "");
-    assert_eq!(arc_identity::sanitize_handle_name(""), "peer");
+    assert_eq!(arc_identity::sanitize_handle_name(""), "arc-user");
     Ok(())
 }
