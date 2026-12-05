@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { type PlatformInfo, resolveDaemonBinary } from "./binary.js";
+import { resolveDaemonBinary } from "./binary.js";
 import { sanitizeTerminalText } from "./escape.js";
+import { formatHelpText } from "./help.js";
 import {
   type ConnectOrSpawnOptions,
   IpcClient,
   type IpcClientOptions,
-  IpcError,
   resolveIpcEndpoint,
 } from "./ipc-client.js";
 import type {
@@ -16,23 +16,26 @@ import type {
   DoctorResult,
   GetParams,
   GetResult,
-  Handshake,
   HistoryParams,
   HistoryResult,
-  JsonRpcNotification,
   RecvParams,
   RecvResult,
-  RouteChangedEvent,
   SendParams,
   SendResult,
   StatusResult,
   TransferControlParams,
   TransferControlResult,
-  TransferProgressEvent,
   VerifyParams,
   VerifyResult,
 } from "./ipc-types.js";
 import { assertNodeVersion } from "./node-check.js";
+import {
+  attachNotificationPrinter,
+  colorize,
+  emitError,
+  emitUsageError,
+  writeNdjson,
+} from "./output.js";
 import {
   runContactsCommand,
   runDaemonServiceCommand,
@@ -40,328 +43,25 @@ import {
   runPairCommand,
   runUpdateSubcommand,
   runWhoamiCommand,
-  UsageError,
 } from "./phase4-commands.js";
-import { maybePrintUpdateNotice, type RunInstallerFn } from "./update.js";
+import {
+  type CliIo,
+  EXIT_CODES,
+  type ExitCode,
+  type IpcConnectionLike,
+  readPackageVersion,
+  shouldUseColor,
+} from "./runtime.js";
+import { maybePrintUpdateNotice } from "./update.js";
 
-export const EXIT_CODES = {
-  OK: 0,
-  GENERIC: 1,
-  USAGE: 2,
-  DECLINED: 3,
-  UNREACHABLE: 4,
-  INTEGRITY: 5,
-  CANCELLED: 6,
-  DISK_FULL: 7,
-  PERMISSION: 8,
-  SIGINT: 130,
-} as const;
-
-export type ExitCode = (typeof EXIT_CODES)[keyof typeof EXIT_CODES];
-
-export interface IpcConnectionLike {
-  handshake(clientVersion: string): Promise<Handshake>;
-  call<TResult = unknown, TParams = unknown>(method: string, params?: TParams): Promise<TResult>;
-  onNotification(listener: (notification: JsonRpcNotification) => void): () => void;
-  close(): void;
-}
-
-export interface CliIo {
-  stdout?: { write: (chunk: string) => unknown } | undefined;
-  stderr?: { write: (chunk: string) => unknown } | undefined;
-  isTTY?: boolean | undefined;
-  env?: NodeJS.ProcessEnv | undefined;
-  nodeVersion?: string | undefined;
-  connectIpc?: ((options?: ConnectOrSpawnOptions) => Promise<IpcConnectionLike>) | undefined;
-  probeIpc?: ((options?: IpcClientOptions) => Promise<IpcConnectionLike>) | undefined;
-  platformInfo?: Partial<PlatformInfo> | undefined;
-  registerSignals?: boolean | undefined;
-  onExit?: ((code: ExitCode) => void) | undefined;
-  fetchImpl?: typeof fetch | undefined;
-  runInstaller?: RunInstallerFn | undefined;
-}
-
-interface ColorDecisionInput {
-  isTTY: boolean;
-  env: NodeJS.ProcessEnv;
-  noColorFlag: boolean;
-  jsonFlag: boolean;
-}
-
-export function shouldUseColor(input: ColorDecisionInput): boolean {
-  if (input.jsonFlag || input.noColorFlag || !input.isTTY) {
-    return false;
-  }
-  if (input.env.NO_COLOR !== undefined && input.env.NO_COLOR !== "") {
-    return false;
-  }
-  if (input.env.TERM === "dumb") {
-    return false;
-  }
-  return true;
-}
-
-export function readPackageVersion(): string {
-  try {
-    const pkgPath = new URL("../package.json", import.meta.url);
-    const raw = fs.readFileSync(pkgPath, "utf8");
-    const parsed = JSON.parse(raw) as { version?: unknown };
-    if (typeof parsed.version === "string" && parsed.version.length > 0) {
-      return parsed.version;
-    }
-  } catch {
-    // Fall back to embedded baseline version if package.json cannot be read.
-  }
-  return "0.1.0";
-}
-
-function formatHelpText(): string {
-  return [
-    "arc — Fast, secure peer-to-peer file sharing over QUIC",
-    "",
-    "Usage:",
-    "  arc send <path> [--to <peer>] [--approve] [--note <text>] [--lan-only | --force-relay] [--relay-url <url>] [--json] [--no-color]",
-    "  arc get <ticket> [--out <dir>] [--lan-only | --force-relay] [--relay-url <url>] [--json] [--no-color]",
-    "  arc recv [--out <dir>] [--auto] [--json] [--no-color]",
-    "  arc whoami [--json] [--no-color]",
-    "  arc pair [<code> | confirm <session-id>] [--peer <endpoint-id>] [--peer-addr <addr>] [-y|--yes] [--reject] [--json]",
-    "  arc contacts [ls | trust <peer> [--ask | --auto-accept] [--max-bytes <n>] [--out <dir>] [--fully-trusted] | rm <peer> [--block] [--device <id>]] [--json]",
-    "  arc offers [ls | accept <offer-id> [--out <dir>] | decline <offer-id> [--reason <text>]] [--json]",
-    "  arc verify <path> [--json] [--no-color]",
-    "  arc history [--limit <N>] [--json] [--no-color]",
-    "  arc pause | resume | cancel <transfer-id> [--json] [--no-color]",
-    "  arc doctor [--peer <id>] [--json] [--no-color]",
-    "  arc daemon <start|stop|status|install|uninstall> [--lan-only | --force-relay] [--relay-url <url>] [--config-root <dir>] [--dry-run] [--json] [--no-color]",
-    "  arc update [--check] [--dry-run] [--registry <url>] [--json] [--no-color]",
-    "  arc --version | --help",
-    "",
-    "Exit codes:",
-    "  0 ok, 1 failure, 2 usage, 3 declined, 4 unreachable, 5 integrity,",
-    "  6 cancelled, 7 disk full, 8 permission, 130 SIGINT",
-  ].join("\n");
-}
-
-function sanitizeJsonValue(value: unknown): unknown {
-  if (typeof value === "string") {
-    return sanitizeTerminalText(value);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeJsonValue(item));
-  }
-  if (typeof value === "object" && value !== null) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = sanitizeJsonValue(v);
-    }
-    return out;
-  }
-  return value;
-}
-
-function writeNdjson(
-  stream: { write: (chunk: string) => unknown },
-  payload: Record<string, unknown>,
-): void {
-  const sanitized = sanitizeJsonValue(payload);
-  stream.write(`${JSON.stringify(sanitized)}\n`);
-}
-
-function colorize(text: string, code: string, useColor: boolean): string {
-  if (!useColor) {
-    return text;
-  }
-  return `\x1b[${code}m${text}\x1b[0m`;
-}
-
-function mapErrorToExitCode(err: unknown): ExitCode {
-  if (err instanceof IpcError) {
-    if (err.details.rpcCode !== undefined) {
-      switch (err.details.rpcCode) {
-        case 3:
-          return EXIT_CODES.DECLINED;
-        case 4:
-          return EXIT_CODES.UNREACHABLE;
-        case 5:
-          return EXIT_CODES.INTEGRITY;
-        case 6:
-          return EXIT_CODES.CANCELLED;
-        case 7:
-          return EXIT_CODES.DISK_FULL;
-        case 8:
-          return EXIT_CODES.PERMISSION;
-        default:
-          break;
-      }
-    }
-    if (err.code === "CONNECTION_FAILED") {
-      return EXIT_CODES.UNREACHABLE;
-    }
-    if (err.details.causeCode === "ENOSPC") {
-      return EXIT_CODES.DISK_FULL;
-    }
-    if (err.details.causeCode === "EACCES" || err.details.causeCode === "EPERM") {
-      return EXIT_CODES.PERMISSION;
-    }
-  }
-
-  if (err instanceof UsageError) {
-    return EXIT_CODES.USAGE;
-  }
-
-  const msg = err instanceof Error ? err.message : String(err);
-  if (/declined/i.test(msg)) {
-    return EXIT_CODES.DECLINED;
-  }
-  if (/unreachable|offline|econnrefused/i.test(msg)) {
-    return EXIT_CODES.UNREACHABLE;
-  }
-  if (/integrity|hash mismatch|corrupt/i.test(msg)) {
-    return EXIT_CODES.INTEGRITY;
-  }
-  if (/cancel/i.test(msg)) {
-    return EXIT_CODES.CANCELLED;
-  }
-  if (/disk full|no space|enospc/i.test(msg)) {
-    return EXIT_CODES.DISK_FULL;
-  }
-  if (/permission|eacces|eperm/i.test(msg)) {
-    return EXIT_CODES.PERMISSION;
-  }
-  return EXIT_CODES.GENERIC;
-}
-
-function emitUsageError(
-  stderr: { write: (chunk: string) => unknown },
-  stdout: { write: (chunk: string) => unknown },
-  command: string,
-  message: string,
-  jsonFlag: boolean,
-  useColor: boolean,
-): ExitCode {
-  if (jsonFlag) {
-    writeNdjson(stdout, {
-      type: "error",
-      command,
-      ok: false,
-      exitCode: EXIT_CODES.USAGE,
-      message,
-    });
-  } else {
-    stderr.write(`${colorize("usage error:", "31", useColor)} ${message}\n`);
-  }
-  return EXIT_CODES.USAGE;
-}
-
-function emitError(
-  stderr: { write: (chunk: string) => unknown },
-  stdout: { write: (chunk: string) => unknown },
-  command: string,
-  err: unknown,
-  jsonFlag: boolean,
-  useColor: boolean,
-): ExitCode {
-  const message = sanitizeTerminalText(err instanceof Error ? err.message : String(err));
-  const code = mapErrorToExitCode(err);
-  if (jsonFlag) {
-    writeNdjson(stdout, { type: "error", command, ok: false, exitCode: code, message });
-  } else {
-    const label = colorize("error:", "31", useColor);
-    stderr.write(`${label} ${message}\n`);
-  }
-  return code;
-}
-
-function formatThroughput(bytesPerSec: number): string {
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
-    return "0 B/s";
-  }
-  if (bytesPerSec < 1024) {
-    return `${Math.round(bytesPerSec)} B/s`;
-  }
-  if (bytesPerSec < 1024 * 1024) {
-    return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
-  }
-  if (bytesPerSec < 1024 * 1024 * 1024) {
-    return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
-  }
-  return `${(bytesPerSec / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
-}
-
-function attachNotificationPrinter(
-  client: IpcConnectionLike,
-  stdout: { write: (chunk: string) => unknown },
-  command: string,
-  jsonFlag: boolean,
-): () => void {
-  return client.onNotification((notification) => {
-    if (jsonFlag) {
-      writeNdjson(stdout, {
-        type: "event",
-        command,
-        method: notification.method,
-        ...(notification.seq !== undefined ? { seq: notification.seq } : {}),
-        ...(notification.params !== undefined ? { params: notification.params } : {}),
-      });
-    } else if (notification.method === "transfer.progress") {
-      const params = notification.params as Partial<TransferProgressEvent> | undefined;
-      const transferId = typeof params?.transferId === "string" ? params.transferId : "";
-      const state = typeof params?.state === "string" ? params.state : "progress";
-      const safeId = sanitizeTerminalText(transferId);
-      const safeState = sanitizeTerminalText(state);
-      const parts: string[] = [`[${safeId}] ${safeState}`];
-
-      if (
-        typeof params?.bytesTransferred === "number" &&
-        typeof params?.totalBytes === "number" &&
-        Number.isFinite(params.bytesTransferred) &&
-        Number.isFinite(params.totalBytes) &&
-        params.totalBytes > 0
-      ) {
-        const pct = Math.min(
-          100,
-          Math.max(0, Math.floor((params.bytesTransferred / params.totalBytes) * 100)),
-        );
-        parts.push(`${pct}%`);
-      }
-      if (typeof params?.route === "string" && params.route.length > 0) {
-        parts.push(`route=${sanitizeTerminalText(params.route)}`);
-      }
-      if (
-        typeof params?.throughputBytesPerSec === "number" &&
-        Number.isFinite(params.throughputBytesPerSec)
-      ) {
-        parts.push(formatThroughput(params.throughputBytesPerSec));
-      }
-      if (params?.stalled === true) {
-        parts.push("stalled");
-      } else if (typeof params?.etaSecs === "number" && Number.isFinite(params.etaSecs)) {
-        parts.push(`eta=${Math.max(0, Math.floor(params.etaSecs))}s`);
-      }
-
-      stdout.write(`${parts.join(" ")}\n`);
-    } else if (notification.method === "route.changed") {
-      const params = notification.params as Partial<RouteChangedEvent> | undefined;
-      const toRoute =
-        typeof params?.toRoute === "string" ? sanitizeTerminalText(params.toRoute) : "unknown";
-      const fromRoute =
-        typeof params?.fromRoute === "string" ? sanitizeTerminalText(params.fromRoute) : undefined;
-      const peerId =
-        typeof params?.peerId === "string"
-          ? sanitizeTerminalText(params.peerId.slice(0, 12))
-          : "peer";
-      const rtt =
-        typeof params?.rttMs === "number" && Number.isFinite(params.rttMs)
-          ? ` (${Math.max(0, Math.round(params.rttMs))}ms)`
-          : "";
-      if (params?.upgraded && fromRoute) {
-        stdout.write(`[${peerId}] route upgraded: ${fromRoute} -> ${toRoute}${rtt}\n`);
-      } else {
-        stdout.write(`[${peerId}] route=${toRoute}${rtt}\n`);
-      }
-    }
-  });
-}
-
+export {
+  type CliIo,
+  EXIT_CODES,
+  type ExitCode,
+  type IpcConnectionLike,
+  readPackageVersion,
+  shouldUseColor,
+} from "./runtime.js";
 export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> {
   const stdout = io.stdout ?? process.stdout;
   const stderr = io.stderr ?? process.stderr;

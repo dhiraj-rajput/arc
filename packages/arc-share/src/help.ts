@@ -1,0 +1,25 @@
+export function formatHelpText(): string {
+  return [
+    "arc — Fast, secure peer-to-peer file sharing over QUIC",
+    "",
+    "Usage:",
+    "  arc send <path> [--to <peer>] [--approve] [--note <text>] [--lan-only | --force-relay] [--relay-url <url>] [--json] [--no-color]",
+    "  arc get <ticket> [--out <dir>] [--lan-only | --force-relay] [--relay-url <url>] [--json] [--no-color]",
+    "  arc recv [--out <dir>] [--auto] [--json] [--no-color]",
+    "  arc whoami [--json] [--no-color]",
+    "  arc pair [<code> | confirm <session-id>] [--peer <endpoint-id>] [--peer-addr <addr>] [-y|--yes] [--reject] [--json]",
+    "  arc contacts [ls | trust <peer> [--ask | --auto-accept] [--max-bytes <n>] [--out <dir>] [--fully-trusted] | rm <peer> [--block] [--device <id>]] [--json]",
+    "  arc offers [ls | accept <offer-id> [--out <dir>] | decline <offer-id> [--reason <text>]] [--json]",
+    "  arc verify <path> [--json] [--no-color]",
+    "  arc history [--limit <N>] [--json] [--no-color]",
+    "  arc pause | resume | cancel <transfer-id> [--json] [--no-color]",
+    "  arc doctor [--peer <id>] [--json] [--no-color]",
+    "  arc daemon <start|stop|status|install|uninstall> [--lan-only | --force-relay] [--relay-url <url>] [--config-root <dir>] [--dry-run] [--json] [--no-color]",
+    "  arc update [--check] [--dry-run] [--registry <url>] [--json] [--no-color]",
+    "  arc --version | --help",
+    "",
+    "Exit codes:",
+    "  0 ok, 1 failure, 2 usage, 3 declined, 4 unreachable, 5 integrity,",
+    "  6 cancelled, 7 disk full, 8 permission, 130 SIGINT",
+  ].join("\n");
+}

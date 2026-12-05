@@ -1,4 +1,3 @@
-import type { IpcConnectionLike } from "./cli.js";
 import { sanitizeTerminalText } from "./escape.js";
 import type {
   ContactRevokeParams,
@@ -19,14 +18,8 @@ import type {
   PairStartResult,
   WhoamiResult,
 } from "./ipc-types.js";
+import { type IpcConnectionLike, UsageError } from "./runtime.js";
 import { checkForUpdate, defaultRunInstaller, type RunInstallerFn } from "./update.js";
-
-export class UsageError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "UsageError";
-  }
-}
 
 interface StreamTarget {
   write: (chunk: string) => unknown;
