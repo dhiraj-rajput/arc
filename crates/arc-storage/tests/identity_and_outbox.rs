@@ -125,14 +125,14 @@ fn contacts_revocations_pending_offers_and_outbox_persist_across_reopen() {
     assert_eq!(store.list_revoked_devices().unwrap(), vec![dev_a]);
 
     assert_eq!(store.list_pending_offers().unwrap().len(), 1);
-    assert!(store.due_outbox_offers(104).unwrap().is_empty());
+    assert_eq!(store.due_outbox_offers(104).unwrap(), Vec::new());
     assert_eq!(store.due_outbox_offers(105).unwrap().len(), 1);
-    assert!(store.due_outbox_offers(86_500).unwrap().is_empty());
+    assert_eq!(store.due_outbox_offers(86_500).unwrap(), Vec::new());
 
     assert!(store.remove_pending_offer(&offer_id).unwrap());
     assert!(store.remove_outbox_offer(&outbox_id).unwrap());
     assert!(store.remove_contact_blob(&id_a).unwrap());
-    assert!(store.list_pending_offers().unwrap().is_empty());
-    assert!(store.list_outbox_offers().unwrap().is_empty());
-    assert!(store.list_contact_blobs().unwrap().is_empty());
+    assert_eq!(store.list_pending_offers().unwrap(), Vec::new());
+    assert_eq!(store.list_outbox_offers().unwrap(), Vec::new());
+    assert_eq!(store.list_contact_blobs().unwrap(), Vec::new());
 }

@@ -243,7 +243,7 @@ async fn e21_force_relay_binds_zero_ip_transports_and_hides_direct_ips() {
 
     assert_eq!(t.network_mode(), NetworkMode::ForceRelay);
     assert!(t.is_force_relay());
-    assert!(t.endpoint().bound_sockets().is_empty());
+    assert_eq!(t.endpoint().bound_sockets(), Vec::new());
     assert_eq!(t.endpoint_addr().ip_addrs().count(), 0);
 
     // Direct LAN mode cannot be forced when transport is in ForceRelay.

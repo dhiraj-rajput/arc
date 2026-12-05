@@ -115,7 +115,7 @@ fn d01_d03_resume_crud_pause_and_throttle() {
     assert_eq!(store.list_resumes().unwrap().len(), 1);
     assert!(store.remove_resume("tr-01").unwrap());
     assert!(!store.remove_resume("tr-01").unwrap());
-    assert!(store.list_resumes().unwrap().is_empty());
+    assert_eq!(store.list_resumes().unwrap(), Vec::new());
 }
 
 /// `C13` & `C14`: Startup reconciliation promotes finished files, drops vanished orphans, and keeps intact partials.
@@ -231,7 +231,7 @@ fn l05_history_retention_cap_and_age_pruning() {
         store.append_history(&rec, ts).unwrap();
     }
 
-    assert!(store.find_history_by_path(&old_path).unwrap().is_empty());
+    assert_eq!(store.find_history_by_path(&old_path).unwrap(), Vec::new());
 
     let all = store.list_history(500).unwrap();
     assert_eq!(all.len(), MAX_HISTORY_ENTRIES);
@@ -319,16 +319,15 @@ fn d03_throttle_accessors_bitfield_and_janitor_edges() {
 
     let dir = tempdir().unwrap();
     let missing_tmp = dir.path().join("missing-arc-tmp");
-    assert!(
+    assert_eq!(
         ArcStore::janitor_clean_tmp(&missing_tmp, std::iter::empty::<PathBuf>(), 60, 2_000)
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        Vec::<PathBuf>::new()
     );
     let tmp_dir = dir.path().join(".arc-tmp");
     fs::create_dir_all(tmp_dir.join("nested-dir")).unwrap();
-    assert!(
-        ArcStore::janitor_clean_tmp(&tmp_dir, std::iter::empty::<PathBuf>(), 60, 2_000)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        ArcStore::janitor_clean_tmp(&tmp_dir, std::iter::empty::<PathBuf>(), 60, 2_000).unwrap(),
+        Vec::<PathBuf>::new()
     );
 }

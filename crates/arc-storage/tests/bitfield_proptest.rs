@@ -103,7 +103,7 @@ fn d19_zero_and_complete_progress_bounds() {
     let empty = RangeBitfield::new(0);
     assert!(empty.is_complete());
     assert_eq!(empty.verified_count(), 0);
-    assert!(empty.missing_ranges().is_empty());
+    assert_eq!(empty.missing_ranges(), Vec::new());
     assert!((empty.progress_pct() - 100.0).abs() < f64::EPSILON);
 
     let mut bf = RangeBitfield::new(13);
@@ -114,6 +114,6 @@ fn d19_zero_and_complete_progress_bounds() {
         bf.mark_verified(idx).unwrap();
     }
     assert!(bf.is_complete());
-    assert!(bf.missing_ranges().is_empty());
+    assert_eq!(bf.missing_ranges(), Vec::new());
     assert!((bf.progress_pct() - 100.0).abs() < f64::EPSILON);
 }

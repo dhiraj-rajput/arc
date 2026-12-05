@@ -245,7 +245,7 @@ fn outbox_backoff_crash_restart_persistence_and_ttl_h01() {
         .unwrap()
         .unwrap();
     assert!(next_ts > 100);
-    assert!(reloaded.due_items(100).is_empty());
+    assert_eq!(reloaded.due_items(100), Vec::new());
 
     assert!(reloaded.remove(&offer_id, Some(&store)).unwrap());
     assert!(OutboxQueue::load_from_store(&store, 99).unwrap().is_empty());

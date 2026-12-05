@@ -126,7 +126,7 @@ async fn e22_wrong_endpoint_key_fails_authentication_cleanly() {
         matches!(send_err, CoreError::Transport(_)),
         "expected Transport authentication failure, got: {send_err:?}"
     );
-    assert!(recv_daemon.engine.pending_offers().is_empty());
+    assert_eq!(recv_daemon.engine.pending_offers(), Vec::new());
 
     sender_daemon.shutdown().await.unwrap();
     recv_daemon.shutdown().await.unwrap();

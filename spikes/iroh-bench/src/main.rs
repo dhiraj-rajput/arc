@@ -188,7 +188,7 @@ fn write_random_file(path: &Path, total_bytes: u64, seed: u64) -> Result<()> {
     while remaining > 0 {
         let chunk_len_u64 = remaining.min(1024 * 1024);
         let chunk_len = usize::try_from(chunk_len_u64).context("chunk_len overflow")?;
-        for word in buf[..chunk_len].chunks_exact_mut(8) {
+        for word in buf[..chunk_len].as_chunks_mut::<8>().0 {
             state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
             let mut z = state;
             z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -395,7 +395,7 @@ fn median(mut values: Vec<f64>) -> f64 {
     if len % 2 == 1 {
         values[mid]
     } else {
-        (values[mid.saturating_sub(1)] + values[mid]) * 0.5
+        f64::midpoint(values[mid.saturating_sub(1)], values[mid])
     }
 }
 

@@ -394,7 +394,7 @@ fn write_random_file(path: &Path, total_bytes: u64, seed: u64, scratch: &mut [u8
     while remaining > 0 {
         let chunk_len_u64 = remaining.min(scratch_len_u64);
         let chunk_len = usize::try_from(chunk_len_u64).context("chunk_len overflow")?;
-        for word in scratch[..chunk_len].chunks_exact_mut(8) {
+        for word in scratch[..chunk_len].as_chunks_mut::<8>().0 {
             state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
             let mut z = state;
             z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -901,7 +901,7 @@ fn compute_summary(mut values: Vec<f64>) -> SummaryStats {
     let median = if len % 2 == 1 {
         values[mid]
     } else {
-        (values[mid.saturating_sub(1)] + values[mid]) * 0.5
+        f64::midpoint(values[mid.saturating_sub(1)], values[mid])
     };
     let p95 = percentile_sorted(&values, 0.95);
     SummaryStats {

@@ -1773,7 +1773,7 @@ pub fn parse_endpoint_id(hex: &str) -> Result<EndpointId, CoreError> {
         )));
     }
     let mut out = [0u8; 32];
-    for (idx, chunk) in trimmed.as_bytes().chunks_exact(2).enumerate() {
+    for (idx, chunk) in trimmed.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let hi = decode_nibble(chunk[0])?;
         let lo = decode_nibble(chunk[1])?;
         if let Some(slot) = out.get_mut(idx) {

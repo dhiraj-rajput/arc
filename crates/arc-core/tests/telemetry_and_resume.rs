@@ -531,7 +531,7 @@ async fn local_dedup_and_verify_intact_vs_tampered_and_history_d18() {
     fs::write(&unknown_path, b"hello").unwrap();
     let unknown_outcome = engine.verify_received_file(&unknown_path).unwrap();
     assert!(!unknown_outcome.ok);
-    assert!(unknown_outcome.expected_hash.is_empty());
+    assert_eq!(unknown_outcome.expected_hash, "");
 }
 
 #[tokio::test]
@@ -608,7 +608,7 @@ async fn engine_pause_resume_cancel_edges() {
         plain.verify_received_file(std::path::Path::new("/tmp/x")),
         Err(CoreError::DataPlane(_))
     ));
-    assert!(plain.list_history(10).unwrap().is_empty());
+    assert_eq!(plain.list_history(10).unwrap(), Vec::new());
     assert!(plain.transfer_snapshot("missing").is_none());
     assert!(matches!(
         plain.pause_transfer("missing"),

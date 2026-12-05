@@ -198,7 +198,7 @@ async fn arcd_force_relay_mode_and_route_changed_events() {
     .await
     .unwrap();
     assert!(fr_daemon.transport.is_force_relay());
-    assert!(fr_daemon.transport.endpoint().bound_sockets().is_empty());
+    assert_eq!(fr_daemon.transport.endpoint().bound_sockets(), Vec::new());
 
     let fr_stream = LocalIpcStream::connect(&fr_ipc).await.unwrap();
     let (fr_read, mut fr_write) = tokio::io::split(fr_stream);

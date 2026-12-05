@@ -771,7 +771,7 @@ pub fn parse_hex_16(hex: &str) -> anyhow::Result<[u8; 16]> {
         bail!("expected 32 hex chars, got {}", trimmed.len());
     }
     let mut out = [0u8; 16];
-    for (idx, chunk) in trimmed.as_bytes().chunks_exact(2).enumerate() {
+    for (idx, chunk) in trimmed.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let chunk_str = std::str::from_utf8(chunk)?;
         out[idx] = u8::from_str_radix(chunk_str, 16)?;
     }
