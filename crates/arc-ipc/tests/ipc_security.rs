@@ -311,7 +311,7 @@ fn ts_rs_generated_file_exists_and_is_non_empty() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/arc-share/src/generated/ipc.ts");
     let written = export_ts_bindings(&out).unwrap();
     let content = std::fs::read_to_string(&written).unwrap();
-    assert!(!content.trim().is_empty());
+    assert_ne!(content.trim(), "");
     assert!(content.contains("export const IPC_PROTOCOL_VERSION = 1"));
     assert!(content.contains("export type Handshake ="));
     assert!(content.contains("export type SendParams ="));

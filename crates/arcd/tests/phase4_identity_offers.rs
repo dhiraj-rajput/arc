@@ -334,7 +334,7 @@ async fn verify_revocation_and_service(
         Some(serde_json::to_value(EventsReplayParams { since_seq: Some(0) }).unwrap()),
     )
     .await;
-    assert!(!replay.events.is_empty());
+    assert_ne!(replay.events, Vec::new());
 
     let (rev_res, _): (ContactRevokeResult, _) = rpc_ok(
         b_w,

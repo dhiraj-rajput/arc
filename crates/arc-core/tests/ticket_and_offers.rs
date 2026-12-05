@@ -248,6 +248,14 @@ async fn peer_offer_decline_cancel_and_bidi_sanitization() {
     );
 }
 
+fn parse_hex_offer_id(hex: &str) -> [u8; 16] {
+    let mut oid = [0u8; 16];
+    for (idx, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        oid[idx] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
+    }
+    oid
+}
+
 #[tokio::test]
 async fn engine_doctor_sweep_wire_errors_and_real_fs_clock() {
     let engine = make_engine(0x31);
@@ -271,7 +279,7 @@ async fn engine_doctor_sweep_wire_errors_and_real_fs_clock() {
 
     // Doctor probe and pending_offers + sweep_expired
     let checks = engine.doctor().await.unwrap();
-    assert!(!checks.is_empty());
+    assert_ne!(checks, Vec::new());
 
     let offer = OfferSummary {
         offer_id: [0x99; 16],
@@ -324,17 +332,7 @@ async fn engine_doctor_sweep_wire_errors_and_real_fs_clock() {
         )
         .await
         .unwrap();
-    let mut oid = [0u8; 16];
-    for (idx, chunk) in sent
-        .transfer_id
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .enumerate()
-    {
-        oid[idx] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
-    }
+    let oid = parse_hex_offer_id(&sent.transfer_id);
     engine
         .handle_wire_message(
             [0x32; 32],
