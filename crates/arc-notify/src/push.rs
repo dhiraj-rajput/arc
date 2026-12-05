@@ -97,7 +97,10 @@ pub fn build_push_body(payload: &NotificationPayload, config: &PushHookConfig) -
             },
             filenames: None,
         },
-        NotificationPayload::TransferFailed { transfer_id, reason } => PushBody {
+        NotificationPayload::TransferFailed {
+            transfer_id,
+            reason,
+        } => PushBody {
             event: "failed",
             subject: transfer_id.clone(),
             summary: if config.include_filenames {
@@ -141,9 +144,9 @@ impl PushTransport for HttpPushTransport {
         timeout: Duration,
     ) -> BoxFuture<'a, Result<(), NotifyError>> {
         Box::pin(async move {
-            let stripped = url
-                .strip_prefix("http://")
-                .ok_or_else(|| NotifyError::InvalidConfig(format!("expected http:// URL: {url}")))?;
+            let stripped = url.strip_prefix("http://").ok_or_else(|| {
+                NotifyError::InvalidConfig(format!("expected http:// URL: {url}"))
+            })?;
             let (host_port, path) = match stripped.split_once('/') {
                 Some((hp, rest)) => (hp, format!("/{rest}")),
                 None => (stripped, "/".to_owned()),

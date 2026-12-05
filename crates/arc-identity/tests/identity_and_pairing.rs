@@ -144,7 +144,12 @@ fn g02_g03_g05_g15_pairing_lifecycle_reuse_expiry_concurrency_and_sas() -> TestR
 
     // G02: code reuse rejected.
     let s3 = PairingInitiator::start(&raw_code, &alice_rec)?;
-    let reuse_res = responder.accept_init(s3.session_id, &s3.cpace_msg, &s3.local_record_bytes, now + 4);
+    let reuse_res = responder.accept_init(
+        s3.session_id,
+        &s3.cpace_msg,
+        &s3.local_record_bytes,
+        now + 4,
+    );
     assert!(matches!(reuse_res, Err(IdentityError::PairingAlreadyUsed)));
     Ok(())
 }
@@ -163,8 +168,18 @@ fn g04_different_cpace_sessions_cannot_replay_or_spoof_mac() -> TestResult {
     let mut i1 = PairingInitiator::start("111222", &a_rec)?;
     let mut i2 = PairingInitiator::start("333444", &a_rec)?;
 
-    let step1 = r1.accept_init(i1.session_id, &i1.cpace_msg, &i1.local_record_bytes, now + 1)?;
-    let step2 = r2.accept_init(i2.session_id, &i2.cpace_msg, &i2.local_record_bytes, now + 1)?;
+    let step1 = r1.accept_init(
+        i1.session_id,
+        &i1.cpace_msg,
+        &i1.local_record_bytes,
+        now + 1,
+    )?;
+    let step2 = r2.accept_init(
+        i2.session_id,
+        &i2.cpace_msg,
+        &i2.local_record_bytes,
+        now + 1,
+    )?;
 
     // Swapping transcript shares or MACs across guesses/sessions must fail.
     let r1_bytes = r1.local_record().to_bytes()?;
@@ -192,8 +207,14 @@ fn g06_g07_g08_g09_g10_g14_trust_disambiguation_devices_renames_and_revocation()
     let (_a2_id, _a2_dev, a2_rec) = make_actor("Alex", "linux", now)?;
 
     let mut store = TrustStore::default();
-    assert_eq!(store.merge_device_record(a1_rec1.clone(), now)?, MergeOutcome::Added);
-    assert_eq!(store.merge_device_record(a2_rec.clone(), now)?, MergeOutcome::Added);
+    assert_eq!(
+        store.merge_device_record(a1_rec1.clone(), now)?,
+        MergeOutcome::Added
+    );
+    assert_eq!(
+        store.merge_device_record(a2_rec.clone(), now)?,
+        MergeOutcome::Added
+    );
 
     // G06: bare name "Alex" is ambiguous, while @Alex-4HEX disambiguates cleanly.
     assert!(matches!(
@@ -203,7 +224,10 @@ fn g06_g07_g08_g09_g10_g14_trust_disambiguation_devices_renames_and_revocation()
     let h1 = a1_rec1.handle();
     let h2 = a2_rec.handle();
     assert_ne!(h1, h2);
-    assert_eq!(store.resolve_target(&h1)?.identity_pub, a1_id.public_bytes());
+    assert_eq!(
+        store.resolve_target(&h1)?.identity_pub,
+        a1_id.public_bytes()
+    );
     assert_eq!(store.resolve_target(&h2)?.identity_pub, a2_rec.identity_pub);
 
     // G08: new signed device attaches with notification outcome.
@@ -262,7 +286,10 @@ fn g11_g12_g13_key_storage_permissions_headless_guard_and_backup_restore() -> Te
 
     // G12: headless start without keyring and without passphrase refuses clearly.
     let headless_res = open_key_storage(dir.path(), None, false, false);
-    assert!(matches!(headless_res, Err(IdentityError::PassphraseRequired)));
+    assert!(matches!(
+        headless_res,
+        Err(IdentityError::PassphraseRequired)
+    ));
 
     // Create encrypted age key store & persist identity + device keys.
     let id = IdentityKeypair::generate()?;

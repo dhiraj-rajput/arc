@@ -155,7 +155,9 @@ fn format_summary_and_body(payload: &NotificationPayload) -> (String, String) {
                 format!("{file_count} file(s), {total_bytes} B: {preview}{note_part}"),
             )
         }
-        NotificationPayload::TransferComplete { title, dest_dir, .. } => (
+        NotificationPayload::TransferComplete {
+            title, dest_dir, ..
+        } => (
             format!("Arc complete: {title}"),
             format!("Saved to {dest_dir}"),
         ),
@@ -205,8 +207,8 @@ async fn send_desktop_notification(
     let (summary, body) = format_summary_and_body(payload);
     let mut notif = notify_rust::Notification::new();
     notif.summary(&summary).body(&body).appname("Arc");
-    let show_buttons = matches!(payload, NotificationPayload::IncomingOffer { .. })
-        && caps.supports_buttons;
+    let show_buttons =
+        matches!(payload, NotificationPayload::IncomingOffer { .. }) && caps.supports_buttons;
     if show_buttons {
         notif.action("accept", "Accept");
         notif.action("decline", "Decline");

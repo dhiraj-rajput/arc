@@ -10,15 +10,15 @@ use arc_core::{
     OutboxItem, ProbeStatus, RealFs, SendOutcomeState, SystemClock, encode_hex, parse_endpoint_id,
 };
 use arc_ipc::{
-    ContactRevokeParams, ContactTrustParams, DaemonServiceParams, DaemonServiceResult,
-    DoctorCheck, DoctorCheckStatus, DoctorParams, DoctorResult, EventsReplayParams,
-    EventsReplayResult, GetParams, GetResult, HandshakeParams, HistoryEntry, HistoryParams,
-    HistoryResult, IncomingFrame, IpcError, IpcLineReader, JSONRPC_VERSION, JsonRpcErrorResponse,
-    JsonRpcId, JsonRpcRequest, JsonRpcSuccessResponse, LocalIpcStream, OfferRespondParams,
-    OffersListResult, PairConfirmParams, PairJoinParams, PairStartParams, RPC_INTERNAL_ERROR,
-    RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND, RPC_VERSION_MISMATCH, RecvParams, RecvResult,
-    SendParams, SendResult, SendState, ShutdownResult, StatusResult, TransferControlParams,
-    TransferControlResult, VerifyParams, VerifyResult, check_handshake, write_json_line,
+    ContactRevokeParams, ContactTrustParams, DaemonServiceParams, DaemonServiceResult, DoctorCheck,
+    DoctorCheckStatus, DoctorParams, DoctorResult, EventsReplayParams, EventsReplayResult,
+    GetParams, GetResult, HandshakeParams, HistoryEntry, HistoryParams, HistoryResult,
+    IncomingFrame, IpcError, IpcLineReader, JSONRPC_VERSION, JsonRpcErrorResponse, JsonRpcId,
+    JsonRpcRequest, JsonRpcSuccessResponse, LocalIpcStream, OfferRespondParams, OffersListResult,
+    PairConfirmParams, PairJoinParams, PairStartParams, RPC_INTERNAL_ERROR, RPC_INVALID_PARAMS,
+    RPC_METHOD_NOT_FOUND, RPC_VERSION_MISMATCH, RecvParams, RecvResult, SendParams, SendResult,
+    SendState, ShutdownResult, StatusResult, TransferControlParams, TransferControlResult,
+    VerifyParams, VerifyResult, check_handshake, write_json_line,
 };
 use arc_notify::{NotificationAction, NotificationPayload, NotificationRouter};
 use arc_proto::{MAX_TOP_NAMES, OfferSummary, Ticket};
@@ -1000,7 +1000,10 @@ pub async fn accept_offer_and_quarantine(
     override_fully_trusted: Option<bool>,
 ) -> anyhow::Result<arc_core::GetOutcome> {
     let peer = ctx.engine.get_offer(&offer_id).map(|r| r.peer);
-    let outcome = ctx.engine.accept_offer(offer_id, selection, &out_dir).await?;
+    let outcome = ctx
+        .engine
+        .accept_offer(offer_id, selection, &out_dir)
+        .await?;
     let _ = ctx.store.remove_pending_offer(&offer_id);
     ctx.record_completed_transfer();
 
@@ -1034,8 +1037,7 @@ fn handle_whoami(ctx: &DaemonContext, id: JsonRpcId) -> serde_json::Value {
         .collect();
     ok_response(
         id,
-        ctx.identity
-            .whoami(&ctx.transport.endpoint_id_hex(), addrs),
+        ctx.identity.whoami(&ctx.transport.endpoint_id_hex(), addrs),
     )
 }
 
@@ -1210,9 +1212,10 @@ async fn handle_offers_accept(
         Ok(oid) => oid,
         Err(err) => return err_response(Some(id), RPC_INVALID_PARAMS, &err.to_string()),
     };
-    let out_dir = parsed
-        .out_dir
-        .map_or_else(|| resolve_default_downloads_dir(&ctx.data_dir), PathBuf::from);
+    let out_dir = parsed.out_dir.map_or_else(
+        || resolve_default_downloads_dir(&ctx.data_dir),
+        PathBuf::from,
+    );
     let _guard = ctx.enter_transfer();
     match accept_offer_and_quarantine(ctx, offer_id, out_dir, parsed.selection, None).await {
         Ok(outcome) => ok_response(

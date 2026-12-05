@@ -201,7 +201,10 @@ pub trait Notifier: Send + Sync {
     fn capabilities(&self) -> BoxFuture<'_, ChannelCapability>;
 
     /// Dispatches a sanitized notification payload.
-    fn notify(&self, payload: &NotificationPayload) -> BoxFuture<'_, Result<DeliveredAlert, NotifyError>>;
+    fn notify(
+        &self,
+        payload: &NotificationPayload,
+    ) -> BoxFuture<'_, Result<DeliveredAlert, NotifyError>>;
 
     /// Dismisses a previously posted notification when answered elsewhere (`F02`).
     fn dismiss(&self, _external_id: &str) -> BoxFuture<'_, Result<(), NotifyError>> {
@@ -286,8 +289,9 @@ impl NotificationRouter {
     /// Returns `Ok(true)` for the winning resolution and `Ok(false)` if a duplicate answer arrived afterwards.
     pub async fn resolve_offer_action(&self, action: NotificationAction) -> bool {
         let offer_id = match action {
-            NotificationAction::Accept { offer_id }
-            | NotificationAction::Decline { offer_id } => offer_id,
+            NotificationAction::Accept { offer_id } | NotificationAction::Decline { offer_id } => {
+                offer_id
+            }
             NotificationAction::OpenDetails { .. } | NotificationAction::Dismissed { .. } => {
                 return false;
             }

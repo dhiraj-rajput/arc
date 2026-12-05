@@ -72,7 +72,9 @@ fn contacts_revocations_pending_offers_and_outbox_persist_across_reopen() {
 
     {
         let store = ArcStore::open(&db_path).unwrap();
-        store.upsert_contact_blob(&id_a, b"contact-payload").unwrap();
+        store
+            .upsert_contact_blob(&id_a, b"contact-payload")
+            .unwrap();
         store.add_revoked_identity(&[0xEE; 32]).unwrap();
         store.add_revoked_device(&dev_a).unwrap();
 
@@ -112,7 +114,10 @@ fn contacts_revocations_pending_offers_and_outbox_persist_across_reopen() {
     }
 
     let store = ArcStore::open(&db_path).unwrap();
-    assert_eq!(store.list_contact_blobs().unwrap(), vec![(id_a, b"contact-payload".to_vec())]);
+    assert_eq!(
+        store.list_contact_blobs().unwrap(),
+        vec![(id_a, b"contact-payload".to_vec())]
+    );
     assert!(store.is_identity_revoked(&[0xEE; 32]).unwrap());
     assert!(!store.is_identity_revoked(&id_a).unwrap());
     assert!(store.is_device_revoked(&dev_a).unwrap());

@@ -31,7 +31,9 @@ fn make_summary(offer_id: [u8; 16], bytes: u64, expires_at_unix: u64, name: &str
 }
 
 fn step_rng(state: &mut u64) -> u64 {
-    *state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1);
     *state
 }
 
@@ -251,7 +253,11 @@ fn outbox_backoff_crash_restart_persistence_and_ttl_h01() {
 
 #[tokio::test]
 async fn seeded_offer_simulation_races_cancellation_expiry_and_revocation() {
-    let seeds = [0x1111_2222_3333_4444_u64, 0xCAFE_BABE_1234_5678, 0xDEAD_BEEF_9988_7766];
+    let seeds = [
+        0x1111_2222_3333_4444_u64,
+        0xCAFE_BABE_1234_5678,
+        0xDEAD_BEEF_9988_7766,
+    ];
     for &seed in &seeds {
         run_seeded_offer_scenario(seed).await;
     }
@@ -273,10 +279,16 @@ async fn run_seeded_offer_scenario(seed: u64) {
     let o1 = [1u8; 16];
     let o2 = [2u8; 16];
     engine
-        .handle_wire_message(sender, WireMessage::Offer(make_summary(o1, 100, 10_500, "a.bin")))
+        .handle_wire_message(
+            sender,
+            WireMessage::Offer(make_summary(o1, 100, 10_500, "a.bin")),
+        )
         .unwrap_or_else(|e| panic!("seed={seed}: insert o1 failed: {e}"));
     engine
-        .handle_wire_message(sender, WireMessage::Offer(make_summary(o2, 200, 10_500, "b.bin")))
+        .handle_wire_message(
+            sender,
+            WireMessage::Offer(make_summary(o2, 200, 10_500, "b.bin")),
+        )
         .unwrap_or_else(|e| panic!("seed={seed}: insert o2 failed: {e}"));
     assert_eq!(engine.pending_offers().len(), 2);
 
@@ -294,7 +306,10 @@ async fn run_seeded_offer_scenario(seed: u64) {
         .unwrap();
     let accept_cancelled = engine.accept_offer(o2, None, dir.path()).await;
     assert!(
-        matches!(accept_cancelled, Err(CoreError::InvalidStateTransition { .. })),
+        matches!(
+            accept_cancelled,
+            Err(CoreError::InvalidStateTransition { .. })
+        ),
         "seed={seed}: accepting cancelled offer should fail: {accept_cancelled:?}"
     );
 

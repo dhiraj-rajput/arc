@@ -379,12 +379,7 @@ impl IrohTransport {
     /// Returns locally bound IP socket addresses (`SocketAddr`) for pairing URIs and out-of-band hints.
     #[must_use]
     pub fn local_socket_addrs(&self) -> Vec<std::net::SocketAddr> {
-        self.inner
-            .endpoint
-            .addr()
-            .ip_addrs()
-            .copied()
-            .collect()
+        self.inner.endpoint.addr().ip_addrs().copied().collect()
     }
 
     /// Registers a peer's known socket addresses into this endpoint's [`MemoryLookup`].
@@ -395,10 +390,8 @@ impl IrohTransport {
     ) -> Result<(), TransportError> {
         let ep_id = iroh::EndpointId::from_bytes(&peer)
             .map_err(|e| TransportError::Endpoint(format!("invalid peer endpoint id: {e}")))?;
-        let ep_addr = EndpointAddr::from_parts(
-            ep_id,
-            addrs.into_iter().map(iroh::TransportAddr::Ip),
-        );
+        let ep_addr =
+            EndpointAddr::from_parts(ep_id, addrs.into_iter().map(iroh::TransportAddr::Ip));
         self.inner.memory_lookup.add_endpoint_info(ep_addr);
         Ok(())
     }
@@ -410,7 +403,9 @@ impl IrohTransport {
         message: WireMessage,
     ) -> Result<(), TransportError> {
         if self.inner.shut_down.load(Ordering::SeqCst) {
-            return Err(TransportError::Endpoint("transport is shut down".to_owned()));
+            return Err(TransportError::Endpoint(
+                "transport is shut down".to_owned(),
+            ));
         }
         send_wire_over_endpoint(
             &self.inner.endpoint,

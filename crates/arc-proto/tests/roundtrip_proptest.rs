@@ -71,11 +71,13 @@ fn wire_message_strategy() -> impl Strategy<Value = WireMessage> {
         proptest::collection::vec(any::<u8>(), 0..=MAX_PAIRING_MSG_BYTES),
         proptest::collection::vec(any::<u8>(), 0..=MAX_DEVICE_RECORD_BYTES),
     )
-        .prop_map(|(session_id, cpace_msg, device_record)| WireMessage::PairInit {
-            session_id,
-            cpace_msg,
-            device_record,
-        });
+        .prop_map(
+            |(session_id, cpace_msg, device_record)| WireMessage::PairInit {
+                session_id,
+                cpace_msg,
+                device_record,
+            },
+        );
 
     let pair_response = (
         any::<[u8; 16]>(),
@@ -83,11 +85,13 @@ fn wire_message_strategy() -> impl Strategy<Value = WireMessage> {
         proptest::collection::vec(any::<u8>(), 0..=MAX_DEVICE_RECORD_BYTES),
         any::<[u8; 32]>(),
     )
-        .prop_map(|(session_id, cpace_msg, device_record, confirm_mac)| WireMessage::PairResponse {
-            session_id,
-            cpace_msg,
-            device_record,
-            confirm_mac,
+        .prop_map(|(session_id, cpace_msg, device_record, confirm_mac)| {
+            WireMessage::PairResponse {
+                session_id,
+                cpace_msg,
+                device_record,
+                confirm_mac,
+            }
         });
 
     let pair_confirm = (any::<[u8; 16]>(), any::<[u8; 32]>(), any::<bool>()).prop_map(

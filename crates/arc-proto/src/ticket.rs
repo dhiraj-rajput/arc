@@ -183,9 +183,13 @@ impl Ticket {
 
 fn decode_hex(hex: &str, byte_len: usize) -> Result<Vec<u8>, ProtoError> {
     let mut out = Vec::with_capacity(byte_len);
-    for pair in hex.as_bytes().chunks_exact(2) {
-        let hi = hex_nibble(*pair.first().ok_or(ProtoError::InvalidLength)?)?;
-        let lo = hex_nibble(*pair.get(1).ok_or(ProtoError::InvalidLength)?)?;
+    let (chunks, rem) = hex.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return Err(ProtoError::InvalidLength);
+    }
+    for &[hi_b, lo_b] in chunks {
+        let hi = hex_nibble(hi_b)?;
+        let lo = hex_nibble(lo_b)?;
         out.push((hi << 4) | lo);
     }
     Ok(out)

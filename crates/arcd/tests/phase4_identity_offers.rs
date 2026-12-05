@@ -13,10 +13,10 @@ use arc_core::traits::Transport;
 use arc_ipc::{
     ContactRevokeParams, ContactRevokeResult, ContactSummary, ContactTrustParams,
     ContactsListResult, DaemonServiceParams, DaemonServiceResult, EventsReplayParams,
-    EventsReplayResult, GetResult, Handshake, HandshakeParams, HistoryResult,
-    IPC_PROTOCOL_VERSION, JSONRPC_VERSION, JsonRpcRequest, LocalIpcStream, MAX_IPC_LINE_BYTES,
-    OfferRespondParams, OffersListResult, PairJoinParams, PairJoinResult, PairStartResult,
-    SendParams, SendResult, SendState, WhoamiResult, read_bounded_line, write_json_line,
+    EventsReplayResult, GetResult, Handshake, HandshakeParams, HistoryResult, IPC_PROTOCOL_VERSION,
+    JSONRPC_VERSION, JsonRpcRequest, LocalIpcStream, MAX_IPC_LINE_BYTES, OfferRespondParams,
+    OffersListResult, PairJoinParams, PairJoinResult, PairStartResult, SendParams, SendResult,
+    SendState, WhoamiResult, read_bounded_line, write_json_line,
 };
 use arc_safety::has_quarantine_marker;
 use arc_transport_iroh::{MdnsMode, NetworkMode};
@@ -50,7 +50,9 @@ async fn start_loopback_daemon(dir: &Path, name: &str) -> StartedDaemon {
 }
 
 async fn connect_and_handshake(ipc_path: &Path) -> (RpcReader, RpcWriter) {
-    let stream = LocalIpcStream::connect(ipc_path).await.expect("connect ipc");
+    let stream = LocalIpcStream::connect(ipc_path)
+        .await
+        .expect("connect ipc");
     let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
     let (_hs, _): (Handshake, _) = rpc_ok(
@@ -91,10 +93,10 @@ async fn rpc_raw(
             Duration::from_secs(20),
             read_bounded_line(reader, MAX_IPC_LINE_BYTES),
         )
-            .await
-            .expect("ipc response timeout")
-            .unwrap()
-            .expect("unexpected eof");
+        .await
+        .expect("ipc response timeout")
+        .unwrap()
+        .expect("unexpected eof");
         let val: serde_json::Value = serde_json::from_str(&line).unwrap();
         if val.get("id").and_then(serde_json::Value::as_i64) == Some(id) {
             return (val, notifications);
@@ -368,8 +370,7 @@ async fn verify_revocation_and_service(
     )
     .await;
     tokio::time::sleep(Duration::from_millis(250)).await;
-    let (offers_after, _): (OffersListResult, _) =
-        rpc_ok(b_w, b_r, 57, "offers.list", None).await;
+    let (offers_after, _): (OffersListResult, _) = rpc_ok(b_w, b_r, 57, "offers.list", None).await;
     assert!(
         offers_after.offers.is_empty(),
         "revoked peer offers must be dropped"

@@ -84,13 +84,12 @@ impl AgeFileKeyStore {
         }
         let secret = age::secrecy::SecretString::from(self.passphrase.as_str().to_owned());
         let id = age::scrypt::Identity::new(secret);
-        let plaintext =
-            Zeroizing::new(age::decrypt(&id, &ciphertext).map_err(|e| {
-                IdentityError::KeyStoreCorrupt {
-                    path: self.path.display().to_string(),
-                    reason: format!("wrong passphrase or corrupted ciphertext: {e}"),
-                }
-            })?);
+        let plaintext = Zeroizing::new(age::decrypt(&id, &ciphertext).map_err(|e| {
+            IdentityError::KeyStoreCorrupt {
+                path: self.path.display().to_string(),
+                reason: format!("wrong passphrase or corrupted ciphertext: {e}"),
+            }
+        })?);
         let bundle: KeyBundleFile =
             postcard::from_bytes(&plaintext).map_err(|e| IdentityError::KeyStoreCorrupt {
                 path: self.path.display().to_string(),
@@ -417,10 +416,7 @@ fn open_private_file(path: &Path) -> Result<fs::File, IdentityError> {
     }
     #[cfg(not(unix))]
     {
-        Ok(OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?)
+        Ok(OpenOptions::new().write(true).create_new(true).open(path)?)
     }
 }
 

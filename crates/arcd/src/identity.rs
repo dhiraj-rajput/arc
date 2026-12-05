@@ -239,32 +239,30 @@ impl DaemonIdentityManager {
                 let response = {
                     let mut guard = self.lock();
                     match guard.responder.as_mut() {
-                        Some(resp) => match resp.accept_init(
-                            *session_id,
-                            cpace_msg,
-                            device_record,
-                            now_unix,
-                        ) {
-                            Ok(step) => {
-                                let local_bytes = match resp.local_record().to_bytes() {
-                                    Ok(b) => b,
-                                    Err(err) => {
-                                        warn!(error = %err, "failed encoding local device record");
-                                        return true;
+                        Some(resp) => {
+                            match resp.accept_init(*session_id, cpace_msg, device_record, now_unix)
+                            {
+                                Ok(step) => {
+                                    let local_bytes = match resp.local_record().to_bytes() {
+                                        Ok(b) => b,
+                                        Err(err) => {
+                                            warn!(error = %err, "failed encoding local device record");
+                                            return true;
+                                        }
+                                    };
+                                    WireMessage::PairResponse {
+                                        session_id: *session_id,
+                                        cpace_msg: step.responder_cpace_msg,
+                                        device_record: local_bytes,
+                                        confirm_mac: step.responder_confirm_mac,
                                     }
-                                };
-                                WireMessage::PairResponse {
-                                    session_id: *session_id,
-                                    cpace_msg: step.responder_cpace_msg,
-                                    device_record: local_bytes,
-                                    confirm_mac: step.responder_confirm_mac,
                                 }
+                                Err(err) => WireMessage::PairReject {
+                                    session_id: *session_id,
+                                    reason: sanitize_display(&err.to_string(), 160),
+                                },
                             }
-                            Err(err) => WireMessage::PairReject {
-                                session_id: *session_id,
-                                reason: sanitize_display(&err.to_string(), 160),
-                            },
-                        },
+                        }
                         None => WireMessage::PairReject {
                             session_id: *session_id,
                             reason: "peer is not currently accepting pairing requests".to_owned(),
@@ -541,11 +539,7 @@ impl DaemonIdentityManager {
     ) -> (PolicyDecision, String, bool) {
         let mut guard = self.lock();
         if guard.trust.revocations().revoked_devices.contains(&peer) {
-            return (
-                PolicyDecision::DropSilent,
-                encode_hex(&peer[..8]),
-                false,
-            );
+            return (PolicyDecision::DropSilent, encode_hex(&peer[..8]), false);
         }
 
         let (snapshot, label, fully_trusted) =
@@ -570,11 +564,7 @@ impl DaemonIdentityManager {
                 };
                 (snap, contact.handle(), contact.fully_trusted)
             } else {
-                (
-                    PeerTrustSnapshot::default(),
-                    encode_hex(&peer[..8]),
-                    false,
-                )
+                (PeerTrustSnapshot::default(), encode_hex(&peer[..8]), false)
             };
 
         let hour_utc = u8::try_from((now_unix / 3600) % 24).unwrap_or(0);
@@ -644,9 +634,10 @@ impl DaemonIdentityManager {
             },
             other => bail!("invalid trust mode `{other}` (expected ask|auto-accept|block)"),
         };
-        let updated = guard
-            .trust
-            .set_trust(&identity_pub, trust, params.fully_trusted, now_unix)?;
+        let updated =
+            guard
+                .trust
+                .set_trust(&identity_pub, trust, params.fully_trusted, now_unix)?;
         store.upsert_contact_blob(&updated.identity_pub, &updated.to_bytes()?)?;
         Ok(ContactSummary {
             handle: updated.handle(),
@@ -677,7 +668,9 @@ impl DaemonIdentityManager {
         if let Some(dev_hex) = params.device_pub.as_deref() {
             let dev_pub =
                 parse_endpoint_id(dev_hex).map_err(|e| anyhow!("invalid devicePub: {e}"))?;
-            let removed = guard.trust.revoke_device(&identity_pub, dev_pub, now_unix)?;
+            let removed = guard
+                .trust
+                .revoke_device(&identity_pub, dev_pub, now_unix)?;
             store.add_revoked_device(&dev_pub)?;
             if let Some(contact) = guard.trust.get(&identity_pub) {
                 store.upsert_contact_blob(&identity_pub, &contact.to_bytes()?)?;
@@ -694,7 +687,9 @@ impl DaemonIdentityManager {
         let removed = guard.trust.revoke_identity(identity_pub);
         store.add_revoked_identity(&identity_pub)?;
         let _ = store.remove_contact_blob(&identity_pub)?;
-        let _ = guard.outbox.cancel_for_identity(&identity_pub, Some(store))?;
+        let _ = guard
+            .outbox
+            .cancel_for_identity(&identity_pub, Some(store))?;
 
         let mut purged_endpoints = Vec::new();
         if let Some(c) = removed {
@@ -732,12 +727,7 @@ impl DaemonIdentityManager {
     }
 
     /// Advances exponential backoff after failed retry (`H01`).
-    pub fn mark_outbox_retry_failed(
-        &self,
-        store: &ArcStore,
-        offer_id: &OfferId,
-        now_unix: u64,
-    ) {
+    pub fn mark_outbox_retry_failed(&self, store: &ArcStore, offer_id: &OfferId, now_unix: u64) {
         let mut guard = self.lock();
         let _ = guard
             .outbox

@@ -170,7 +170,11 @@ impl WireMessage {
                 ..
             } => {
                 check_bytes_cap("cpace_msg", cpace_msg.len(), MAX_PAIRING_MSG_BYTES)?;
-                check_bytes_cap("device_record", device_record.len(), MAX_DEVICE_RECORD_BYTES)?;
+                check_bytes_cap(
+                    "device_record",
+                    device_record.len(),
+                    MAX_DEVICE_RECORD_BYTES,
+                )?;
             }
             Self::PairReject { reason, .. } => {
                 check_str_cap("reason", reason, MAX_NOTE_BYTES)?;

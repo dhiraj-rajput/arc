@@ -40,8 +40,7 @@ pub fn apply_quarantine(
             .write(true)
             .truncate(true)
             .open(&ads_path)?;
-        let content =
-            format!("[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=arc://{clean_origin}\r\n");
+        let content = format!("[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=arc://{clean_origin}\r\n");
         file.write_all(content.as_bytes())?;
         Ok(QuarantineOutcome::Applied)
     }
@@ -97,11 +96,7 @@ pub fn has_quarantine_marker(path: &Path) -> bool {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn set_xattr_safe(
-    path: &Path,
-    name: &str,
-    value: &[u8],
-) -> Result<QuarantineOutcome, SafetyError> {
+fn set_xattr_safe(path: &Path, name: &str, value: &[u8]) -> Result<QuarantineOutcome, SafetyError> {
     match rustix::fs::setxattr(path, name, value, rustix::fs::XattrFlags::empty()) {
         Ok(()) => Ok(QuarantineOutcome::Applied),
         Err(err)

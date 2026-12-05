@@ -31,8 +31,7 @@ pub fn resolve_service_path(config_root_override: Option<&Path>) -> PathBuf {
 
     #[cfg(target_os = "macos")]
     {
-        root.join("LaunchAgents")
-            .join("dev.arc-share.arcd.plist")
+        root.join("LaunchAgents").join("dev.arc-share.arcd.plist")
     }
 
     #[cfg(windows)]

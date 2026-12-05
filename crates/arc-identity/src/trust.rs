@@ -238,7 +238,11 @@ impl TrustStore {
                 fingerprint: fingerprint_hex(&record.identity_pub),
             });
         }
-        if self.revocations.revoked_devices.contains(&record.device_pub) {
+        if self
+            .revocations
+            .revoked_devices
+            .contains(&record.device_pub)
+        {
             return Err(IdentityError::DeviceRevoked {
                 device_fingerprint: fingerprint_hex(&record.device_pub),
             });

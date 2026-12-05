@@ -15,9 +15,7 @@ use std::time::Duration;
 use anyhow::Context;
 use arc_core::{ArcEngine, Clock, Fs, PolicyDecision, RealFs, SystemClock, encode_hex};
 use arc_ipc::{InstanceLock, LocalIpcListener, resolve_ipc_endpoint};
-use arc_notify::{
-    DesktopNotifier, NotificationPayload, NotificationRouter, TerminalBellNotifier,
-};
+use arc_notify::{DesktopNotifier, NotificationPayload, NotificationRouter, TerminalBellNotifier};
 use arc_proto::{OfferReplyKind, WireMessage};
 use arc_storage::{ArcStore, PersistedPendingOffer, janitor_clean_tmp};
 use arc_transport_iroh::{IrohConfig, IrohTransport, MdnsMode, NetworkMode};
@@ -419,7 +417,13 @@ async fn handle_inbound_offer(
             debug!(peer = %encode_hex(&from[..8]), "dropped offer from blocked/revoked peer");
         }
         PolicyDecision::RejectRateLimited => {
-            send_offer_decline(ctx, from, summary.offer_id, "rate limit exceeded".to_owned()).await;
+            send_offer_decline(
+                ctx,
+                from,
+                summary.offer_id,
+                "rate limit exceeded".to_owned(),
+            )
+            .await;
         }
         PolicyDecision::RejectOverCap { reason } => {
             send_offer_decline(ctx, from, summary.offer_id, reason).await;
@@ -428,8 +432,10 @@ async fn handle_inbound_offer(
             required,
             available: avail,
         } => {
-            let msg = format!("insufficient disk space for auto-accept: need {required}, have {avail}");
-            let payload = NotificationPayload::transfer_failed(&encode_hex(&summary.offer_id), &msg);
+            let msg =
+                format!("insufficient disk space for auto-accept: need {required}, have {avail}");
+            let payload =
+                NotificationPayload::transfer_failed(&encode_hex(&summary.offer_id), &msg);
             let _ = ctx.notifier.dispatch(&payload).await;
         }
         PolicyDecision::AutoAccept {

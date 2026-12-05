@@ -183,7 +183,10 @@ async fn h17_h18_push_hook_privacy_and_bounded_retries() {
         &["secret-payroll.csv".to_owned()],
         Some("private"),
     );
-    assert!(matches!(failing.notify(&payload).await, Err(NotifyError::PushFailed(_))));
+    assert!(matches!(
+        failing.notify(&payload).await,
+        Err(NotifyError::PushFailed(_))
+    ));
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
 
     // H18: real local HTTP receiver verifies filenames are omitted unless opted in.

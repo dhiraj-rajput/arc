@@ -15,7 +15,7 @@ pub use keys::{
 };
 pub use pairing::{
     CpaceRistrettoProvider, InitiatorStart, InitiatorVerification, MAX_PAIRING_ATTEMPTS,
-    PAIRING_TTL_SECS, PakeProvider, PairingCode, PairingInitiator, PairingResponder,
+    PAIRING_TTL_SECS, PairingCode, PairingInitiator, PairingResponder, PakeProvider,
     ResponderStepResult, derive_sas_words, render_pairing_uri,
 };
 pub use storage::{
