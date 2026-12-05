@@ -343,7 +343,7 @@ async fn run_seeded_offer_scenario(seed: u64) {
 #[test]
 fn outbox_cancel_for_identity_sweep_expired_and_policy_edges() {
     let dir = tempdir().unwrap();
-    let store = ArcStore::open(&dir.path().join("outbox2.redb")).unwrap();
+    let store = ArcStore::open(dir.path().join("outbox2.redb")).unwrap();
     let mut queue = OutboxQueue::with_seed(9);
     assert!(queue.is_empty());
 
