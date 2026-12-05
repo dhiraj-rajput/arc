@@ -325,7 +325,14 @@ async fn engine_doctor_sweep_wire_errors_and_real_fs_clock() {
         .await
         .unwrap();
     let mut oid = [0u8; 16];
-    for (idx, chunk) in sent.transfer_id.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+    for (idx, chunk) in sent
+        .transfer_id
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+    {
         oid[idx] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
     }
     engine
