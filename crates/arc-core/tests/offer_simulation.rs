@@ -451,7 +451,7 @@ fn policy_same_day_quiet_hours_extension_and_over_cap() {
             peer: [3u8; 32],
             summary: &make_summary([5u8; 16], 500, 1_000_000, "a.png"),
             trust: &trusted_ext,
-            pending_total: cfg.max_pending_total,
+            pending_total: cfg.max_pending,
             pending_from_peer: 0,
             available_dest_bytes: 1_000_000,
             hour_utc: 12,
