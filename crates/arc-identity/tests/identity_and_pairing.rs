@@ -433,8 +433,8 @@ fn trust_mode_labels_unknown_targets_and_serialization_edges() -> TestResult {
     let (a_id, _a_dev, a_rec) = make_actor("Sam", "laptop", 1_700_000_000)?;
     let a_id_pub = a_id.public_bytes();
     let a_rec_bytes = a_rec.to_bytes()?;
-    assert_eq!(DeviceRecord::from_bytes(&a_rec_bytes)?, a_rec);
-    assert!(DeviceRecord::from_bytes(b"bad").is_err());
+    assert_eq!(DeviceRecord::from_verified_bytes(&a_rec_bytes)?, a_rec);
+    assert!(DeviceRecord::from_verified_bytes(b"bad").is_err());
     trust.merge_device_record(a_rec, 1_700_000_000)?;
 
     assert_eq!(TrustMode::Ask.label(), "ask");
