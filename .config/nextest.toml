@@ -1,0 +1,7 @@
+[test-groups.iroh-integration]
+# Prevent multi-process mDNS (UDP 5353) and QUIC + rayon oversubscription on CI/4-core hosts.
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = 'package(arcd) | package(arc-transport-iroh) | package(arc-bench) | package(iroh-bench)'
+test-group = 'iroh-integration'

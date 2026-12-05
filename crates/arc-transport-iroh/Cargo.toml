@@ -1,0 +1,27 @@
+[package]
+name = "arc-transport-iroh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arc-core.workspace = true
+arc-proto.workspace = true
+arc-safety.workspace = true
+arc-storage.workspace = true
+blake3.workspace = true
+iroh.workspace = true
+iroh-blobs.workspace = true
+iroh-mdns-address-lookup.workspace = true
+n0-future.workspace = true
+noq-proto.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,39 @@
+# Documented upstream-transitive audit suppressions (checked 2026-12-03).
+# Any newly introduced advisory outside this list still fails CI/local checks.
+
+[advisories]
+ignore = [
+    # Embedded-only dependency pulled by `heapless 0.7.17` on target `thumbv6m` etc.;
+    # never compiled or reached on Arc desktop/server targets (`x86_64`/`aarch64`).
+    "RUSTSEC-2023-0089", # atomic-polyfill 1.0.3 (unmaintained)
+
+    # Unconditional upstream dependency of `iroh-blobs 0.105.0` (verified via `cargo tree -i chrono`).
+    "RUSTSEC-2026-0543", # chrono 0.4.45 (unmaintained)
+
+    # Proc-macro dependency of `genawaiter 0.99.1` <- `bao-tree 0.17.0` / `iroh-blobs 0.105.0`.
+    "RUSTSEC-2024-0370", # proc-macro-error 0.4.12 (unmaintained)
+
+    # Pulled by `postcard 1.2.0` default feature `heapless` inside upstream `iroh 1.6.0` /
+    # `iroh-relay 1.6.0` / `iroh-blobs 0.105.0` / `iroh-tickets 1.0.0` / `irpc 1.0.0`.
+    # Arc's own crates use `postcard = { default-features = false, features = ["alloc"] }`
+    # and never instantiate `heapless` containers directly.
+    "RUSTSEC-2026-0574", # heapless 0.7.17
+    "RUSTSEC-2026-0575", # heapless 0.7.17
+    "RUSTSEC-2026-0576", # heapless 0.7.17
+    "RUSTSEC-2026-0577", # heapless 0.7.17
+    "RUSTSEC-2026-0578", # heapless 0.7.17
+    "RUSTSEC-2026-0579", # heapless 0.7.17
+    "RUSTSEC-2026-0580", # heapless 0.7.17
+    "RUSTSEC-2026-0581", # heapless 0.7.17
+    "RUSTSEC-2026-0582", # heapless 0.7.17
+
+    # Pulled by `zbus 5.19` (via `zbus-secret-service-keyring-store 1.0.1` <- `keyring 4.2`);
+    # informational unmaintained notices with no fixed upstream upgrade on 5.x.
+    "RUSTSEC-2026-0370", # zvariant 5.15.1 (unmaintained)
+    "RUSTSEC-2026-0371", # zbus_names 4.3.5 (unmaintained)
+    "RUSTSEC-2026-0372", # zvariant_derive 5.15.1 (unmaintained)
+
+    # Proc-macro i18n helper pulled unconditionally by `i18n-embed-fl` <- `age 0.13.0`;
+    # compile-time only, no runtime exposure.
+    "RUSTSEC-2026-0374", # basic-toml 0.1.10 (unmaintained)
+]

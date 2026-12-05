@@ -1,0 +1,122 @@
+name: Arc CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-static:
+    name: Rust Lint & Supply Chain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  ts-static:
+    name: TypeScript & npm Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run biome:check
+      - run: bun run typecheck
+      - run: bun run knip
+      - run: bun run build
+      - run: npm audit --audit-level=moderate || true
+
+  security-sast:
+    name: Secrets & SAST
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: returntocorp/semgrep-action@v1
+        with:
+          config: p/rust p/typescript p/security-audit
+
+  test-rust:
+    name: Rust Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-llvm-cov
+      - run: cargo nextest run --workspace
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo llvm-cov nextest --package arc-core --package arc-proto --package arc-safety --package arc-storage --ignore-filename-regex 'fakes\.rs' --fail-under-lines 85
+
+  test-node:
+    name: Node & Vitest (${{ matrix.os }}, Node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run test
+      - run: node packages/arc-share/dist/cli.js --version
+
+  package-smoke:
+    name: npm Cross-OS Packaging Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run scripts/gen-platform-pkgs.ts
+      - run: npm pack --workspace=packages/arc-share
+      - run: mkdir -p /tmp/smoke && npm install --prefix /tmp/smoke --ignore-scripts ./arc-share-*.tgz
+      - run: /tmp/smoke/node_modules/.bin/arc --version || node /tmp/smoke/node_modules/arc-share/dist/cli.js --version
+
+  phase3-netlab-and-relay:
+    name: Phase 3 Relay & Minimal Netlab Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: docker compose -f infra/relay/docker-compose.yml config -q
+      - run: docker build -f infra/netlab/Dockerfile -t arc-netlab:ci .
+      - run: cargo run -p xtask -- netlab --scenario all --dry-run

@@ -1,0 +1,79 @@
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+ignore = []
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "Unlicense",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+deny = [
+    { name = "openssl-sys" },
+]
+# Explicit allowlist of upstream transitive version splits inside iroh 1.6 / noq / ring / netdev.
+# Keeping `multiple-versions = "warn"` active ensures any newly introduced duplicate still warns.
+skip = [
+    { name = "aead", version = "=0.5.2" },             # noq-proto 1.6 -> aes-gcm 0.10 (age/secret-service use 0.6)
+    { name = "aes", version = "=0.8.4" },              # noq-proto 1.6 -> aes-gcm 0.10 (secret-service uses 0.9)
+    { name = "base64", version = "=0.22.1" },          # tokio-websockets -> iroh-relay 1.6
+    { name = "cipher", version = "=0.4.4" },           # noq-proto 1.6 -> aes-gcm 0.10
+    { name = "constant_time_eq", version = "=0.5.0" }, # iroh-blobs 0.105
+    { name = "cpufeatures", version = "=0.2.17" },     # aes/polyval -> noq-proto 1.6
+    { name = "crypto-common", version = "=0.1.7" },    # aead/cipher -> aes-gcm -> noq-proto 1.6
+    { name = "getrandom", version = "=0.2.17" },       # ring 0.17 / rand_core 0.6
+    { name = "inout", version = "=0.1.4" },            # aes-gcm 0.10 -> cipher 0.4
+    { name = "jni", version = "=0.21.1" },             # netdev 0.48 -> netwatch -> iroh 1.6
+    { name = "jni-sys", version = "=0.3.1" },          # jni 0.21
+    { name = "lru", version = "=0.18.5" },             # iroh-dns / hickory
+    { name = "spin", version = "=0.9.9" },             # ring 0.17 / once_cell / lazy_static
+    { name = "syn", version = "=1.0.109" },            # proc-macro transitive deps
+    { name = "syn", version = "=2.0.119" },            # proc-macro transitive deps
+    { name = "thiserror", version = "=1.0.69" },       # upstream crates not yet on 2.x
+    { name = "thiserror-impl", version = "=1.0.69" },  # thiserror 1.0
+    { name = "universal-hash", version = "=0.5.1" },   # aes-gcm 0.10 -> ghash/polyval (0.6 via chacha20poly1305)
+    { name = "windows-core", version = "=0.62.2" },    # netdev / iroh-util Windows targets
+    { name = "windows-implement", version = "=0.60.2" },
+    { name = "windows-interface", version = "=0.59.3" },
+    { name = "windows-link", version = "=0.2.1" },
+    { name = "windows-link", version = "=0.100.0" },
+    { name = "windows-result", version = "=0.4.1" },
+    { name = "windows-strings", version = "=0.5.1" },
+    { name = "windows-sys", version = "=0.45.0" },     # jni 0.21 -> netdev 0.48
+    { name = "windows-sys", version = "=0.52.0" },     # ring 0.17 -> rustls 0.23
+    { name = "windows-sys", version = "=0.61.2" },     # polling 3.12 (zbus 5.19) pulls 0.101.0
+    { name = "windows-targets", version = "=0.42.2" },
+    { name = "windows_aarch64_gnullvm", version = "=0.42.2" },
+    { name = "windows_aarch64_msvc", version = "=0.42.2" },
+    { name = "windows_i686_gnu", version = "=0.42.2" },
+    { name = "windows_i686_msvc", version = "=0.42.2" },
+    { name = "windows_x86_64_gnu", version = "=0.42.2" },
+    { name = "windows_x86_64_gnullvm", version = "=0.42.2" },
+    { name = "windows_x86_64_msvc", version = "=0.42.2" },
+    { name = "zbus", version = "=5.19.0" },            # zbus-secret-service-keyring-store (notify-rust uses 6.6)
+    { name = "zbus_macros", version = "=5.19.0" },     # zbus 5.19
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,9 @@
+# Local / CI HTTP-only relay configuration (no TLS / ACME).
+# Pair with `arcd --relay-url http://127.0.0.1:3340` for netlab or offline tests.
+
+http_bind_addr = "0.0.0.0:3340"
+access = "everyone"
+
+[limits]
+accept_conn_limit = 100.0
+accept_conn_burst = 50

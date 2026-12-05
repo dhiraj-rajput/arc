@@ -1,0 +1,315 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+
+//! Phase 3 global networking, relay isolation, doctor probe, mDNS cache bounds,
+//! route-transition telemetry, and port-scan resilience (`docs/ARC-PLAN.md` §10.3 `E02`–`E23`).
+
+use std::fs;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+use std::time::Duration;
+
+use arc_core::{DataPlane, ProbeStatus, Transport};
+use arc_transport_iroh::{
+    IrohConfig, IrohTransport, MdnsMode, MdnsPeerCache, NetworkMode, PathInfoSnapshot, RouteKind,
+    classify_interface_addrs, path_info_from_connection,
+};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+#[tokio::test]
+async fn e02_mdns_disabled_manual_ticket_and_doctor_vlan_hint() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("vlan.bin");
+    fs::write(&src, b"vlan manual ticket payload").unwrap();
+
+    let mut cfg_a = IrohConfig::lan_only(tmp.path().join("a"));
+    cfg_a.mdns = MdnsMode::Off;
+    cfg_a.loopback_only = true;
+    let a = IrohTransport::bind(cfg_a).await.unwrap();
+
+    let mut cfg_b = IrohConfig::lan_only(tmp.path().join("b"));
+    cfg_b.mdns = MdnsMode::Off;
+    cfg_b.loopback_only = true;
+    let b = IrohTransport::bind(cfg_b).await.unwrap();
+
+    let checks = a.doctor_probe().await.unwrap();
+    let mdns = checks.iter().find(|c| c.name == "mdns").unwrap();
+    assert_eq!(mdns.status, ProbeStatus::Warn);
+    assert!(mdns.detail.contains("arc1_"));
+
+    b.add_peer_addr(a.endpoint_addr());
+    let scanned = arc_safety::scan_sender_path(&src).unwrap();
+    let prepared = a.send_file(scanned, true).await.unwrap();
+    let ticket = arc_proto::Ticket {
+        endpoint_id: a.endpoint_id(),
+        root_hash: prepared.root_hash,
+        file_name: "vlan.bin".to_owned(),
+        total_bytes: prepared.total_bytes,
+        expires_at_unix: u64::MAX / 2,
+    };
+    let out_dir = tmp.path().join("out");
+    fs::create_dir_all(&out_dir).unwrap();
+    let got = b.fetch_by_ticket(ticket, out_dir.clone()).await.unwrap();
+    assert_eq!(got.bytes_received, prepared.total_bytes);
+    assert_eq!(
+        fs::read(out_dir.join("vlan.bin")).unwrap(),
+        b"vlan manual ticket payload"
+    );
+
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn e03_e04_e11_e19_route_classification_interface_summary_and_upgrade_event() {
+    let addrs = [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)),
+        IpAddr::V4(Ipv4Addr::new(172, 17, 0, 2)),
+        IpAddr::V4(Ipv4Addr::new(100, 100, 10, 5)),
+        IpAddr::V4(Ipv4Addr::new(169, 254, 1, 9)),
+        IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1)),
+    ];
+    let summary = classify_interface_addrs(&addrs);
+    assert_eq!(summary.loopback.len(), 2);
+    assert_eq!(summary.lan.len(), 1);
+    assert_eq!(summary.virtual_overlay.len(), 2);
+    assert_eq!(summary.link_local.len(), 1);
+    assert_eq!(summary.public.len(), 2);
+
+    assert_eq!(RouteKind::Relay.as_str(), "relay");
+    assert!(!RouteKind::Relay.is_direct());
+    assert!(RouteKind::DirectLan.is_direct());
+    assert_eq!(RouteKind::from_label("direct · LAN"), RouteKind::DirectLan);
+
+    // Real loopback connection reports direct LAN PathInfoSnapshot.
+    let tmp = TempDir::new().unwrap();
+    let mut cfg_a = IrohConfig::lan_only(tmp.path().join("a"));
+    cfg_a.loopback_only = true;
+    cfg_a.mdns = MdnsMode::Off;
+    let a = IrohTransport::bind(cfg_a).await.unwrap();
+
+    let mut cfg_b = IrohConfig::lan_only(tmp.path().join("b"));
+    cfg_b.loopback_only = true;
+    cfg_b.mdns = MdnsMode::Off;
+    let b = IrohTransport::bind(cfg_b).await.unwrap();
+    b.add_peer_addr(a.endpoint_addr());
+
+    let mut rx = b.subscribe_route_changes();
+    let snap: PathInfoSnapshot = b
+        .probe_peer_path(a.endpoint_id(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(snap.route, RouteKind::DirectLan);
+    assert_eq!(snap.route_label, "direct · LAN");
+
+    let ev = rx.recv().await.unwrap();
+    assert_eq!(ev.peer, a.endpoint_id());
+    assert_eq!(ev.to, RouteKind::DirectLan);
+    assert!(!ev.upgraded);
+
+    let conn = b
+        .endpoint()
+        .connect(a.endpoint().id(), arc_proto::ALPN)
+        .await
+        .unwrap();
+    let conn_snap = path_info_from_connection(&conn).unwrap();
+    assert_eq!(conn_snap.route, RouteKind::DirectLan);
+    conn.close(0u32.into(), b"done");
+
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn e05_e20_lan_only_and_unreachable_peer_fail_fast_without_relay() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = IrohConfig::lan_only(tmp.path().join("lan"));
+    cfg.mdns = MdnsMode::Off;
+    cfg.loopback_only = true;
+    cfg.connect_timeout = Duration::from_millis(300);
+    let t = IrohTransport::bind(cfg).await.unwrap();
+    assert!(t.is_lan_only());
+    assert!(!t.is_force_relay());
+
+    let mut cfg_decoy = IrohConfig::lan_only(tmp.path().join("decoy"));
+    cfg_decoy.mdns = MdnsMode::Off;
+    cfg_decoy.loopback_only = true;
+    let decoy = IrohTransport::bind(cfg_decoy).await.unwrap();
+    let unreachable_key = decoy.endpoint_id();
+    decoy.shutdown().await.unwrap();
+
+    let err = t
+        .probe_peer_path(unreachable_key, Duration::from_millis(300))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("timed out") || err.to_string().contains("connect failed"));
+
+    let checks = t.doctor_probe().await.unwrap();
+    let relay = checks.iter().find(|c| c.name == "relay").unwrap();
+    assert_eq!(relay.status, ProbeStatus::Ok);
+    assert!(relay.detail.contains("disabled"));
+
+    t.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn e11_e16_e19_doctor_probes_custom_relay_and_test_peer() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = listener.local_addr().unwrap();
+    let accept_task =
+        tokio::spawn(async move { while let Ok((_sock, _)) = listener.accept().await {} });
+    let relay_url = format!("http://{relay_addr}");
+
+    let tmp = TempDir::new().unwrap();
+    let cfg = IrohConfig::hybrid(tmp.path().join("hyb")).with_relay_urls([relay_url.as_str()]);
+    let mut cfg_peer = IrohConfig::lan_only(tmp.path().join("peer"));
+    cfg_peer.loopback_only = true;
+    cfg_peer.mdns = MdnsMode::Off;
+
+    let t = IrohTransport::bind(cfg).await.unwrap();
+    let peer = IrohTransport::bind(cfg_peer).await.unwrap();
+    assert_eq!(t.network_mode(), NetworkMode::Hybrid);
+    assert_eq!(t.relay_urls(), std::slice::from_ref(&relay_url));
+
+    let checks = t.doctor_probe_with_peer(Some(peer.endpoint_id())).await;
+    for name in [
+        "endpoint",
+        "interfaces",
+        "outbound_udp",
+        "mdns",
+        "relay",
+        "udp_gso_gro",
+        "test_peer",
+    ] {
+        assert!(
+            checks.iter().any(|c| c.name == name),
+            "missing doctor check {name}: {checks:?}"
+        );
+    }
+    let relay = checks.iter().find(|c| c.name == "relay").unwrap();
+    assert_eq!(relay.status, ProbeStatus::Ok);
+    assert!(relay.detail.contains("reachable("));
+
+    accept_task.abort();
+    t.shutdown().await.unwrap();
+    peer.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn e18_mdns_peer_cache_bounds_1000_conference_peers() {
+    let mut cache = MdnsPeerCache::default();
+    assert_eq!(cache.capacity(), 256);
+
+    for i in 0..1_000u32 {
+        let mut id = [0u8; 32];
+        id[..4].copy_from_slice(&i.to_be_bytes());
+        cache.record(id, Some(format!("peer-{i}")), u64::from(i));
+    }
+    assert_eq!(cache.len(), 256);
+    assert_eq!(cache.total_evicted(), 744);
+
+    let first_page = cache.list_page(0, 10);
+    assert_eq!(first_page.len(), 10);
+    assert_eq!(first_page[0].label.as_deref(), Some("peer-999"));
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = IrohConfig::lan_only(tmp.path().join("cache"));
+    cfg.mdns = MdnsMode::Off;
+    cfg.loopback_only = true;
+    cfg.max_mdns_peers = 32;
+    let t = IrohTransport::bind(cfg).await.unwrap();
+    for i in 0..1_000u32 {
+        let mut id = [0u8; 32];
+        id[..4].copy_from_slice(&i.to_be_bytes());
+        t.record_mdns_peer(id, None, u64::from(i));
+    }
+    assert_eq!(t.list_mdns_peers(0, 100).len(), 32);
+    t.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn e21_force_relay_binds_zero_ip_transports_and_hides_direct_ips() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = IrohConfig::force_relay(tmp.path().join("relay-only"))
+        .with_relay_urls(["https://relay.example.invalid"]);
+    let t = IrohTransport::bind(cfg).await.unwrap();
+
+    assert_eq!(t.network_mode(), NetworkMode::ForceRelay);
+    assert!(t.is_force_relay());
+    assert!(t.endpoint().bound_sockets().is_empty());
+    assert_eq!(t.endpoint_addr().ip_addrs().count(), 0);
+
+    // Direct LAN mode cannot be forced when transport is in ForceRelay.
+    let src = tmp.path().join("a.txt");
+    fs::write(&src, b"hi").unwrap();
+    let scanned = arc_safety::scan_sender_path(&src).unwrap();
+    let err = t.send_file(scanned, true).await.unwrap_err();
+    assert!(err.to_string().contains("--force-relay"));
+
+    // Doctor reports closed unreachable custom relay as Fail in ForceRelay mode.
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+
+    let cfg_dead = IrohConfig::force_relay(tmp.path().join("relay-dead"))
+        .with_relay_urls([format!("http://127.0.0.1:{closed_port}")]);
+    let t_dead = IrohTransport::bind(cfg_dead).await.unwrap();
+    let checks = t_dead.doctor_probe().await.unwrap();
+    let relay_check = checks.iter().find(|c| c.name == "relay").unwrap();
+    assert_eq!(relay_check.status, ProbeStatus::Fail);
+
+    t.shutdown().await.unwrap();
+    t_dead.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn e23_random_udp_port_scan_packets_ignored_without_disruption() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("ok.bin");
+    fs::write(&src, b"resilient transfer after udp junk").unwrap();
+
+    let mut cfg_a = IrohConfig::lan_only(tmp.path().join("a"));
+    cfg_a.loopback_only = true;
+    cfg_a.mdns = MdnsMode::Off;
+    let a = IrohTransport::bind(cfg_a).await.unwrap();
+
+    let bound_sock = a.endpoint().bound_sockets()[0];
+    let udp_probe_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    for pat in [&b"GET / HTTP/1.1\r\n\r\n"[..], &[0xFF; 64], &[0x00; 128]] {
+        let _ = udp_probe_sock.send_to(pat, bound_sock);
+    }
+
+    let mut cfg_b = IrohConfig::lan_only(tmp.path().join("b"));
+    cfg_b.loopback_only = true;
+    cfg_b.mdns = MdnsMode::Off;
+    let b = IrohTransport::bind(cfg_b).await.unwrap();
+    b.add_peer_addr(a.endpoint_addr());
+
+    let scanned = arc_safety::scan_sender_path(&src).unwrap();
+    let prepared = a.send_file(scanned, true).await.unwrap();
+    let ticket = arc_proto::Ticket {
+        endpoint_id: a.endpoint_id(),
+        root_hash: prepared.root_hash,
+        file_name: "ok.bin".to_owned(),
+        total_bytes: prepared.total_bytes,
+        expires_at_unix: u64::MAX / 2,
+    };
+    let out_dir = tmp.path().join("out");
+    fs::create_dir_all(&out_dir).unwrap();
+    let got = b.fetch_by_ticket(ticket, out_dir.clone()).await.unwrap();
+    assert_eq!(
+        fs::read(out_dir.join("ok.bin")).unwrap(),
+        b"resilient transfer after udp junk"
+    );
+    assert_eq!(got.bytes_received, prepared.total_bytes);
+
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}

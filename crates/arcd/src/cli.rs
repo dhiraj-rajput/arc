@@ -1,0 +1,152 @@
+//! CLI argument parsing for `arcd`.
+
+use std::path::PathBuf;
+
+use anyhow::{anyhow, bail};
+
+/// Parsed daemon configuration flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliOptions {
+    /// Run offline-first (`presets::Minimal`, relays disabled).
+    pub lan_only: bool,
+    /// Require relay-only mode (`clear_ip_transports()`, mDNS disabled, `E21`).
+    pub force_relay: bool,
+    /// Optional explicit custom relay URLs.
+    pub relay_urls: Vec<String>,
+    /// Optional explicit data directory override.
+    pub data_dir: Option<PathBuf>,
+    /// Optional explicit local IPC socket / named pipe path override.
+    pub ipc_path: Option<PathBuf>,
+    /// Whether to advertise this node via mDNS.
+    pub advertise: bool,
+}
+
+impl Default for CliOptions {
+    fn default() -> Self {
+        Self {
+            lan_only: false,
+            force_relay: false,
+            relay_urls: Vec::new(),
+            data_dir: None,
+            ipc_path: None,
+            advertise: true,
+        }
+    }
+}
+
+/// Top-level CLI action resolved from process arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliAction {
+    /// Print daemon version and exit.
+    Version,
+    /// Print CLI usage and exit.
+    Help,
+    /// Start the daemon with parsed options.
+    Run(CliOptions),
+}
+
+/// Parses `arcd` command-line arguments (excluding `argv[0]`).
+pub fn parse_args<I>(args: I) -> anyhow::Result<CliAction>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut opts = CliOptions::default();
+    let mut iter = args.into_iter();
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--version" | "-V" => return Ok(CliAction::Version),
+            "--help" | "-h" => return Ok(CliAction::Help),
+            "--lan-only" => {
+                opts.lan_only = true;
+            }
+            "--force-relay" => {
+                opts.force_relay = true;
+            }
+            "--relay-url" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow!("missing value for --relay-url"))?;
+                opts.relay_urls.push(validate_relay_url(&val)?);
+            }
+            "--data-dir" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow!("missing value for --data-dir"))?;
+                if val.trim().is_empty() {
+                    bail!("--data-dir must not be empty");
+                }
+                opts.data_dir = Some(PathBuf::from(val));
+            }
+            "--ipc-path" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow!("missing value for --ipc-path"))?;
+                if val.trim().is_empty() {
+                    bail!("--ipc-path must not be empty");
+                }
+                opts.ipc_path = Some(PathBuf::from(val));
+            }
+            "--advertise" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow!("missing value for --advertise"))?;
+                opts.advertise = parse_bool(&val, "--advertise")?;
+            }
+            _ => {
+                if let Some(val) = arg.strip_prefix("--lan-only=") {
+                    opts.lan_only = parse_bool(val, "--lan-only")?;
+                } else if let Some(val) = arg.strip_prefix("--force-relay=") {
+                    opts.force_relay = parse_bool(val, "--force-relay")?;
+                } else if let Some(val) = arg.strip_prefix("--relay-url=") {
+                    opts.relay_urls.push(validate_relay_url(val)?);
+                } else if let Some(val) = arg.strip_prefix("--data-dir=") {
+                    if val.trim().is_empty() {
+                        bail!("--data-dir must not be empty");
+                    }
+                    opts.data_dir = Some(PathBuf::from(val));
+                } else if let Some(val) = arg.strip_prefix("--ipc-path=") {
+                    if val.trim().is_empty() {
+                        bail!("--ipc-path must not be empty");
+                    }
+                    opts.ipc_path = Some(PathBuf::from(val));
+                } else if let Some(val) = arg.strip_prefix("--advertise=") {
+                    opts.advertise = parse_bool(val, "--advertise")?;
+                } else {
+                    bail!("unknown flag `{arg}` (pass --help for usage)");
+                }
+            }
+        }
+    }
+
+    if opts.lan_only && opts.force_relay {
+        bail!("--lan-only and --force-relay cannot be combined");
+    }
+
+    Ok(CliAction::Run(opts))
+}
+
+/// Returns human-readable usage text for `arcd`.
+#[must_use]
+pub const fn usage_text() -> &'static str {
+    "Usage: arcd [--version] [--lan-only] [--force-relay] [--relay-url <url>] [--data-dir <dir>] [--ipc-path <path>] [--advertise <true|false>]"
+}
+
+fn validate_relay_url(raw: &str) -> anyhow::Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("--relay-url must not be empty");
+    }
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        bail!("--relay-url `{trimmed}` must begin with https:// or http://");
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn parse_bool(raw: &str, flag: &str) -> anyhow::Result<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        _ => bail!("invalid boolean value `{raw}` for {flag} (expected true|false)"),
+    }
+}

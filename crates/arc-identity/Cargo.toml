@@ -1,0 +1,30 @@
+[package]
+name = "arc-identity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+age.workspace = true
+arc-safety.workspace = true
+blake3.workspace = true
+ed25519-dalek.workspace = true
+keyring.workspace = true
+pakery-cpace.workspace = true
+pakery-crypto.workspace = true
+postcard.workspace = true
+rand.workspace = true
+rand_core.workspace = true
+serde.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

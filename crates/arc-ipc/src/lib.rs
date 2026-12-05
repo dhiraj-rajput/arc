@@ -1,0 +1,31 @@
+//! Local JSON-RPC 2.0 schema and cross-OS secure socket/pipe transport.
+
+pub mod error;
+pub mod framing;
+pub mod lock;
+pub mod platform_ipc;
+pub mod schema;
+
+pub use error::IpcError;
+pub use framing::{
+    IncomingFrame, IpcLineReader, MAX_IPC_LINE_BYTES, MAX_MALFORMED_JSON_STRIKES, check_handshake,
+    read_bounded_line, write_json_line,
+};
+pub use lock::InstanceLock;
+pub use platform_ipc::{
+    LocalIpcListener, LocalIpcStream, resolve_ipc_endpoint, resolve_ipc_endpoint_with,
+};
+pub use schema::{
+    ContactRevokeParams, ContactRevokeResult, ContactSummary, ContactTrustParams,
+    ContactsListResult, DaemonServiceParams, DaemonServiceResult, DoctorCheck, DoctorCheckStatus,
+    DoctorParams, DoctorResult, EventsReplayParams, EventsReplayResult, GetParams, GetResult,
+    Handshake, HandshakeParams, HistoryEntry, HistoryParams, HistoryResult, IPC_PROTOCOL_VERSION,
+    JSONRPC_VERSION, JsonRpcError, JsonRpcErrorResponse, JsonRpcId, JsonRpcNotification,
+    JsonRpcRequest, JsonRpcResponse, JsonRpcSuccessResponse, OfferItem, OfferRespondParams,
+    OffersListResult, PairConfirmParams, PairConfirmResult, PairJoinParams, PairJoinResult,
+    PairStartParams, PairStartResult, RPC_INTERNAL_ERROR, RPC_INVALID_PARAMS, RPC_INVALID_REQUEST,
+    RPC_METHOD_NOT_FOUND, RPC_PARSE_ERROR, RPC_VERSION_MISMATCH, RecvParams, RecvResult,
+    RouteChangedEvent, SendParams, SendResult, SendState, ShutdownResult, StatusResult,
+    TransferControlParams, TransferControlResult, TransferDoneEvent, TransferProgressEvent,
+    VerifyParams, VerifyResult, WhoamiResult, export_ts_bindings,
+};

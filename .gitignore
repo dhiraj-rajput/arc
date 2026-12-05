@@ -1,0 +1,19 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Node / Bun
+node_modules/
+dist/
+*.tgz
+packages/platform/
+
+# Arc runtime / test scratch
+.arc-tmp/
+coverage/
+lcov.info
+mutants.out/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

@@ -1,0 +1,21 @@
+{
+  "name": "arc-dev",
+  "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    }
+  },
+  "remoteEnv": {
+    "PATH": "${containerEnv:HOME}/.bun/bin:${containerEnv:PATH}"
+  },
+  "postCreateCommand": "bash -lc 'rustup component add rustfmt clippy llvm-tools-preview && (command -v cargo-binstall >/dev/null || curl -L --proto \"=https\" --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash) && cargo-binstall -y cargo-nextest cargo-deny cargo-audit cargo-llvm-cov && (command -v bun >/dev/null || curl -fsSL https://bun.sh/install | bash) && ~/.bun/bin/bun install --frozen-lockfile'",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "biomejs.biome"
+      ]
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# Self-hosted Arc relay configuration for n0computer/iroh-relay:v1.5.0
+# Update `hostname` and `contact` before exposing on the public internet.
+
+http_bind_addr = "[::]:80"
+access = "everyone"
+
+[tls]
+https_bind_addr = "[::]:443"
+quic_bind_addr = "[::]:7842"
+hostname = "relay.example.org"
+cert_mode = "LetsEncrypt"
+cert_dir = "/var/lib/iroh-relay/certs"
+contact = "admin@example.org"
+prod_tls = true
+
+# Abuse protection and per-client rate limits (L08).
+[limits]
+accept_conn_limit = 50.0
+accept_conn_burst = 25
+
+[limits.client.rx]
+bytes_per_second = 5000000
+max_burst_bytes = 10000000

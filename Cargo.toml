@@ -1,0 +1,100 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/arc-proto",
+    "crates/arc-safety",
+    "crates/arc-storage",
+    "crates/arc-identity",
+    "crates/arc-notify",
+    "crates/arc-core",
+    "crates/arc-ipc",
+    "crates/arc-transport-iroh",
+    "crates/arcd",
+    "crates/arc-bench",
+    "crates/xtask",
+    "spikes/iroh-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.91"
+repository = "https://github.com/arc-share/arc"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+arithmetic_side_effects = "warn"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+
+[workspace.dependencies]
+arc-proto = { path = "crates/arc-proto" }
+arc-safety = { path = "crates/arc-safety" }
+arc-storage = { path = "crates/arc-storage" }
+arc-identity = { path = "crates/arc-identity" }
+arc-notify = { path = "crates/arc-notify" }
+arc-core = { path = "crates/arc-core" }
+arc-ipc = { path = "crates/arc-ipc" }
+arc-transport-iroh = { path = "crates/arc-transport-iroh" }
+
+iroh = "1.6"
+iroh-blobs = { version = "0.105", default-features = false, features = ["fs-store"] }
+iroh-mdns-address-lookup = "0.6"
+noq-proto = "1.6"
+redb = "4"
+rayon = "1"
+reflink-copy = "0.1"
+rustix = { version = "1", features = ["fs"] }
+blake3 = { version = "1.8", features = ["rayon", "mmap"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ts-rs = "12"
+proptest = "1"
+tempfile = "3"
+unicode-normalization = "0.1"
+unicode-width = "0.2"
+crc32fast = "1"
+n0-future = "0.3"
+anyhow = "1"
+ed25519-dalek = { version = "3", features = ["rand_core"] }
+zeroize = { version = "1", features = ["derive"] }
+rand = "0.10"
+rand_core = "0.10"
+subtle = "2.6"
+pakery-cpace = "0.6.2"
+pakery-crypto = { version = "0.6.2", default-features = false, features = ["std", "ristretto255", "cpace"] }
+age = { version = "0.13", default-features = false }
+keyring = "4.2"
+notify-rust = { version = "4.19", default-features = false, features = ["z-with-tokio"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+panic = "unwind"
+strip = "symbols"

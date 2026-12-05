@@ -1,0 +1,32 @@
+{
+  "name": "arc-share",
+  "version": "0.1.0",
+  "description": "Fast, secure peer-to-peer file sharing over QUIC",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "arc": "./dist/cli.js",
+    "arcsend": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');const p='dist/cli.js';let s=fs.readFileSync(p,'utf8');if(!s.startsWith('#!'))fs.writeFileSync(p,'#!/usr/bin/env node\\n'+s);fs.chmodSync(p,0o755);\""
+  },
+  "optionalDependencies": {
+    "@arc-share/arcd-darwin-arm64": "0.1.0",
+    "@arc-share/arcd-darwin-x64": "0.1.0",
+    "@arc-share/arcd-linux-x64-gnu": "0.1.0",
+    "@arc-share/arcd-linux-x64-musl": "0.1.0",
+    "@arc-share/arcd-linux-arm64-gnu": "0.1.0",
+    "@arc-share/arcd-linux-arm64-musl": "0.1.0",
+    "@arc-share/arcd-win32-x64-msvc": "0.1.0",
+    "@arc-share/arcd-win32-arm64-msvc": "0.1.0"
+  }
+}
