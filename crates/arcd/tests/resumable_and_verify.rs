@@ -475,12 +475,9 @@ async fn l05_history_retention_cap_and_c13_c14_l07_startup_reconciliation_and_pa
     assert!(daemon.store.get_resume("c13-orphan").unwrap().is_none());
     assert!(daemon.store.get_resume("c14-tx").unwrap().is_none());
     assert!(daemon.store.get_resume("d12-resumable").unwrap().is_some());
-    assert!(
-        !daemon
-            .store
-            .find_history_by_path(&seeded.c14_dest)
-            .unwrap()
-            .is_empty()
+    assert_ne!(
+        daemon.store.find_history_by_path(&seeded.c14_dest).unwrap(),
+        Vec::<HistoryRecord>::new()
     );
 
     let mut client = connect_ipc(&ipc_path).await;
