@@ -300,3 +300,42 @@ async fn desktop_bell_push_all_payloads_and_error_edges() {
     );
     assert_eq!(router.dispatch(&payloads[3]).await.delivered.len(), 1);
 }
+
+#[tokio::test]
+async fn push_redacted_variants_bell_stdout_and_timeout() {
+    let payloads = [
+        NotificationPayload::transfer_complete("tx-1", "report.pdf", "/downloads"),
+        NotificationPayload::transfer_failed("tx-2", "connection reset"),
+        NotificationPayload::security_alert("new device verified"),
+    ];
+    let bell_out = TerminalBellNotifier::new(true);
+    let _ = bell_out.notify(&payloads[0]).await.unwrap();
+
+    let redacted_cfg = PushHookConfig {
+        include_filenames: false,
+        ..PushHookConfig::default()
+    };
+    let c_body = arc_notify::push::build_push_body(&payloads[0], &redacted_cfg);
+    let f_body = arc_notify::push::build_push_body(&payloads[1], &redacted_cfg);
+    let s_body = arc_notify::push::build_push_body(&payloads[2], &redacted_cfg);
+    assert_eq!(c_body.event, "complete");
+    assert_eq!(f_body.summary, "Transfer failed");
+    assert_eq!(s_body.event, "security");
+
+    let slow_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = slow_listener.local_addr().unwrap();
+    let _slow = tokio::spawn(async move {
+        let (_s, _) = slow_listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    });
+    let slow_hook = PushHookNotifier::with_http(PushHookConfig {
+        endpoint_url: format!("http://{slow_addr}"),
+        timeout_ms: 20,
+        max_retries: 1,
+        ..PushHookConfig::default()
+    });
+    assert!(matches!(
+        slow_hook.notify(&payloads[2]).await,
+        Err(NotifyError::PushFailed(_))
+    ));
+}
