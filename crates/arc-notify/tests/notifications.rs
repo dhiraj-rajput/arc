@@ -215,3 +215,88 @@ async fn h17_h18_push_hook_privacy_and_bounded_retries() {
     assert!(!raw_http.contains("secret-payroll.csv"));
     assert!(!raw_http.contains("private"));
 }
+
+#[tokio::test]
+async fn desktop_bell_push_all_payloads_and_error_edges() {
+    let bell = TerminalBellNotifier::new(false);
+    assert_eq!(bell.id(), "terminal-bell");
+    assert!(bell.capabilities().await.available);
+
+    let payloads = [
+        NotificationPayload::incoming_offer([7u8; 16], "@peer", 2, 1024, &[], None),
+        NotificationPayload::transfer_complete("tx-1", "report.pdf", "/downloads"),
+        NotificationPayload::transfer_failed("tx-2", "connection reset"),
+        NotificationPayload::security_alert("new device verified"),
+    ];
+    for p in &payloads {
+        bell.notify(p).await.unwrap();
+    }
+    assert_eq!(bell.recorded_messages().len(), 4);
+
+    // Desktop notifier Focus Mode simulation and non-D-Bus graceful Unavailable fallback.
+    let suppressed = DesktopNotifier {
+        focus_mode_suppressed: true,
+    };
+    assert_eq!(suppressed.id(), "desktop");
+    assert!(!suppressed.capabilities().await.available);
+    assert!(matches!(
+        suppressed.notify(&payloads[1]).await,
+        Err(NotifyError::Suppressed(_))
+    ));
+    let default_desktop = DesktopNotifier::default();
+    let _ = default_desktop.notify(&payloads[3]).await;
+
+    // PushHookConfig Debug redaction, include_filenames=true body, auth header, non-2xx & bad scheme.
+    let cfg = PushHookConfig {
+        endpoint_url: "https://example.invalid/hook".to_owned(),
+        auth_token: Some("top-secret-bearer".to_owned()),
+        include_filenames: true,
+        max_retries: 1,
+        timeout_ms: 500,
+    };
+    assert!(!format!("{cfg:?}").contains("top-secret-bearer"));
+    let https_hook = PushHookNotifier::with_http(cfg);
+    assert!(matches!(
+        https_hook.notify(&payloads[1]).await,
+        Err(NotifyError::InvalidConfig(_))
+    ));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let n = sock.read(&mut buf).await.unwrap();
+        sock.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    });
+    let err_hook = PushHookNotifier::with_http(PushHookConfig {
+        endpoint_url: format!("http://{addr}/fail"),
+        auth_token: Some("bearer-xyz".to_owned()),
+        include_filenames: true,
+        max_retries: 1,
+        timeout_ms: 1_000,
+    });
+    assert!(matches!(
+        err_hook.notify(&payloads[2]).await,
+        Err(NotifyError::PushFailed(_))
+    ));
+    assert!(
+        srv.await
+            .unwrap()
+            .contains("Authorization: Bearer bearer-xyz")
+    );
+
+    // Router handles unknown offer action resolution cleanly.
+    let router = NotificationRouter::new(vec![Arc::new(TerminalBellNotifier::new(false))]);
+    assert!(
+        !router
+            .resolve_offer_action(NotificationAction::OpenDetails {
+                offer_id: [9u8; 16]
+            })
+            .await
+    );
+    assert_eq!(router.dispatch(&payloads[3]).await.delivered.len(), 1);
+}

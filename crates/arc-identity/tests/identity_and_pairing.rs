@@ -5,10 +5,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use arc_identity::{
-    AgeFileKeyStore, DeviceKeypair, IdentityError, IdentityKeypair, InitiatorStart, KeyStorage,
-    MAX_PAIRING_ATTEMPTS, MergeOutcome, PAIRING_TTL_SECS, PairingCode, PairingInitiator,
-    PairingResponder, TrustMode, TrustStore, export_identity_backup, import_identity_backup,
-    open_key_storage, render_pairing_uri,
+    AgeFileKeyStore, ContactRecord, DeviceKeypair, DeviceRecord, IdentityError, IdentityKeypair,
+    InitiatorStart, KeyStorage, MAX_PAIRING_ATTEMPTS, MemoryKeyStore, MergeOutcome, OpenedKeyStore,
+    OsKeyringStore, PAIRING_TTL_SECS, PairingCode, PairingInitiator, PairingResponder, TrustMode,
+    TrustStore, export_identity_backup, import_identity_backup, open_key_storage,
+    render_pairing_uri,
 };
 use tempfile::tempdir;
 
@@ -361,5 +362,116 @@ fn g11_g12_g13_key_storage_permissions_headless_guard_and_backup_restore() -> Te
     let restored = import_identity_backup(&backup, "backup-secret-123")?;
     assert_eq!(restored.public_bytes(), id.public_bytes());
     assert!(trust.get(&bob_rec.identity_pub).is_some());
+    Ok(())
+}
+
+#[test]
+fn storage_fallbacks_memory_store_corrupt_files_and_backup_errors() -> TestResult {
+    // MemoryKeyStore save/load + Debug
+    let mem = MemoryKeyStore::default();
+    assert!(mem.load_identity()?.is_none());
+    assert!(mem.load_device()?.is_none());
+    let id = IdentityKeypair::generate()?;
+    let dev = DeviceKeypair::generate()?;
+    mem.save_identity(&id)?;
+    mem.save_device(&dev)?;
+    assert_eq!(
+        mem.load_identity()?.ok_or("id")?.public_bytes(),
+        id.public_bytes()
+    );
+    assert_eq!(
+        mem.load_device()?.ok_or("dev")?.public_bytes(),
+        dev.public_bytes()
+    );
+    assert!(format!("{mem:?}").contains("MemoryKeyStore"));
+
+    // Empty passphrase rejected & AgeFileKeyStore Debug redacts passphrase.
+    assert!(matches!(
+        AgeFileKeyStore::new(PathBuf::from("x"), ""),
+        Err(IdentityError::PassphraseRequired)
+    ));
+    let dir = tempdir()?;
+    let age_store = AgeFileKeyStore::new(dir.path().join("id.key.age"), "secret-pw")?;
+    assert!(!format!("{age_store:?}").contains("secret-pw"));
+    assert!(age_store.path().ends_with("id.key.age"));
+
+    // Empty 0-byte keyfile rejected as corrupt.
+    let empty_file = dir.path().join("empty.key.age");
+    fs::write(&empty_file, b"")?;
+    assert!(matches!(
+        AgeFileKeyStore::new(empty_file, "pw")?.load_identity(),
+        Err(IdentityError::KeyStoreCorrupt { .. })
+    ));
+
+    // Existing age keyfile reopens via open_key_storage with passphrase or dev fallback.
+    let opened = open_key_storage(dir.path(), None, false, true)?;
+    opened.save_identity(&id)?;
+    opened.save_device(&dev)?;
+    assert!(matches!(opened, OpenedKeyStore::AgeFile(_)));
+    let reopened = open_key_storage(dir.path(), None, true, true)?;
+    assert_eq!(
+        reopened.load_identity()?.ok_or("reopen id")?.public_bytes(),
+        id.public_bytes()
+    );
+    assert_eq!(
+        reopened.load_device()?.ok_or("reopen dev")?.public_bytes(),
+        dev.public_bytes()
+    );
+
+    // Wrong backup passphrase and invalid OS keyring namespace probe stay safe.
+    let backup = export_identity_backup(&id, "good-pass")?;
+    assert!(import_identity_backup(&backup, "wrong-pass").is_err());
+    let kr = OpenedKeyStore::Keyring(OsKeyringStore::new("arc-test-probe-ns"));
+    let _ = format!("{kr:?}");
+    let _ = OsKeyringStore::new("arc-test-probe-ns").probe_available();
+    Ok(())
+}
+
+#[test]
+fn trust_mode_labels_unknown_targets_and_serialization_edges() -> TestResult {
+    let mut trust = TrustStore::default();
+    let (a_id, _a_dev, a_rec) = make_actor("Sam", "laptop", 1_700_000_000)?;
+    let a_id_pub = a_id.public_bytes();
+    let a_rec_bytes = a_rec.to_bytes()?;
+    assert_eq!(DeviceRecord::from_bytes(&a_rec_bytes)?, a_rec);
+    assert!(DeviceRecord::from_bytes(b"bad").is_err());
+    trust.merge_device_record(a_rec, 1_700_000_000)?;
+
+    assert_eq!(TrustMode::Ask.label(), "ask");
+    assert_eq!(TrustMode::Block.label(), "block");
+    assert_eq!(
+        TrustMode::DropBox {
+            code_hash: [0; 32],
+            expires_at_unix: 100
+        }
+        .label(),
+        "drop-box"
+    );
+    assert_eq!(
+        TrustMode::AutoAccept {
+            max_bytes: 0,
+            allowed_extensions: Vec::new(),
+            dest_dir: None,
+        }
+        .label(),
+        "auto-accept"
+    );
+
+    assert!(
+        trust
+            .set_trust(&[0xEE; 32], TrustMode::Block, None, 100)
+            .is_err()
+    );
+    assert!(trust.resolve_target("@nonexistent-0000").is_err());
+
+    trust.set_trust(&a_id_pub, TrustMode::Block, Some(true), 200)?;
+    let contact = trust.get(&a_id_pub).ok_or("contact")?;
+    assert!(contact.fully_trusted);
+    assert_eq!(contact.trust.label(), "block");
+    let c_bytes = contact.to_bytes()?;
+    assert_eq!(ContactRecord::from_bytes(&c_bytes)?, *contact);
+    assert!(ContactRecord::from_bytes(b"bad").is_err());
+    assert_eq!(trust.contacts().count(), 1);
+    assert!(!trust.revocations().is_identity_revoked(&a_id_pub));
     Ok(())
 }

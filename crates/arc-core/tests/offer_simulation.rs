@@ -339,3 +339,90 @@ async fn run_seeded_offer_scenario(seed: u64) {
     let aborted = engine.revoke_peer_abort_active(&[sender]);
     assert_eq!(aborted, vec![o4], "seed={seed}: revoke should abort o4");
 }
+
+#[test]
+fn outbox_cancel_for_identity_sweep_expired_and_policy_edges() {
+    let dir = tempdir().unwrap();
+    let store = ArcStore::open(&dir.path().join("outbox2.redb")).unwrap();
+    let mut queue = OutboxQueue::with_seed(9);
+    assert!(queue.is_empty());
+
+    let id_a = [0xAA; 32];
+    let id_b = [0xBB; 32];
+    queue
+        .enqueue(
+            OutboxItem {
+                to_identity: id_a,
+                target_endpoints: vec![[1u8; 32]],
+                source_paths: vec![PathBuf::from("/tmp/a.txt")],
+                summary: make_summary([1u8; 16], 100, 500, "a.txt"),
+                attempts: 0,
+                next_retry_unix: 100,
+                created_at_unix: 90,
+            },
+            Some(&store),
+        )
+        .unwrap();
+    queue
+        .enqueue(
+            OutboxItem {
+                to_identity: id_b,
+                target_endpoints: vec![[2u8; 32]],
+                source_paths: vec![PathBuf::from("/tmp/b.txt")],
+                summary: make_summary([2u8; 16], 200, 150, "b.txt"),
+                attempts: 0,
+                next_retry_unix: 100,
+                created_at_unix: 90,
+            },
+            Some(&store),
+        )
+        .unwrap();
+
+    assert_eq!(
+        queue.sweep_expired(200, Some(&store)).unwrap(),
+        vec![[2u8; 16]]
+    );
+    assert_eq!(queue.len(), 1);
+    assert_eq!(
+        queue.cancel_for_identity(&id_a, Some(&store)).unwrap(),
+        vec![[1u8; 16]]
+    );
+    assert!(queue.is_empty());
+    assert_eq!(
+        queue.record_retry_failure(&[99u8; 16], 300, None).unwrap(),
+        None
+    );
+
+    let mut limiter = UnknownRateLimiter::default();
+    let cfg = PolicyConfig {
+        quiet_hours: Some(QuietHours {
+            start_hour_utc: 22,
+            end_hour_utc: 7,
+        }),
+        ..PolicyConfig::default()
+    };
+    let midnight_ts = 23 * 3600;
+    let dec = evaluate_offer_policy(
+        PolicyEvalInput {
+            peer: [3u8; 32],
+            summary: &make_summary([3u8; 16], 500, midnight_ts + 3600, "script.exe"),
+            trust: PeerTrustSnapshot {
+                is_known_contact: true,
+                auto_accept: Some(AutoAcceptRule {
+                    max_bytes: 10_000,
+                    allowed_extensions: vec!["png".to_owned()],
+                    dest_dir: None,
+                    fully_trusted: false,
+                }),
+                ..PeerTrustSnapshot::default()
+            },
+            pending_total: 0,
+            pending_from_peer: 0,
+            available_dest_bytes: 1_000_000,
+            now_unix: midnight_ts,
+        },
+        &cfg,
+        &mut limiter,
+    );
+    assert_eq!(dec, PolicyDecision::QueueSilent);
+}
