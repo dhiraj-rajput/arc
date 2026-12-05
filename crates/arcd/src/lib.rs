@@ -200,7 +200,7 @@ pub async fn start_daemon_with_store(
 
     let pumps = BackgroundPumps {
         wire: spawn_wire_pump(&ctx, &shutdown_notify),
-        route: spawn_route_pump(&transport, &engine, &shutdown_notify),
+        route: spawn_route_pump(&ctx, &transport, &engine, &shutdown_notify),
         outbox: spawn_outbox_pump(&ctx, &shutdown_notify),
     };
 
@@ -319,6 +319,11 @@ fn spawn_wire_pump(ctx: &Arc<DaemonContext>, shutdown_notify: &Arc<Notify>) -> J
     tokio::spawn(async move {
         if let Some(mut rx) = wire_rx {
             loop {
+                let notified = wire_shutdown.notified();
+                tokio::pin!(notified);
+                if wire_ctx.is_shutting_down() {
+                    break;
+                }
                 tokio::select! {
                     maybe_msg = rx.recv() => {
                         match maybe_msg {
@@ -328,7 +333,7 @@ fn spawn_wire_pump(ctx: &Arc<DaemonContext>, shutdown_notify: &Arc<Notify>) -> J
                             None => break,
                         }
                     }
-                    () = wire_shutdown.notified() => break,
+                    () = &mut notified => break,
                 }
             }
         }
@@ -510,6 +515,11 @@ fn spawn_outbox_pump(ctx: &Arc<DaemonContext>, shutdown_notify: &Arc<Notify>) ->
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
+            let notified = outbox_shutdown.notified();
+            tokio::pin!(notified);
+            if outbox_ctx.is_shutting_down() {
+                break;
+            }
             tokio::select! {
                 _ = interval.tick() => {
                     let now_unix = SystemClock.now_unix();
@@ -539,22 +549,29 @@ fn spawn_outbox_pump(ctx: &Arc<DaemonContext>, shutdown_notify: &Arc<Notify>) ->
                         }
                     }
                 }
-                () = outbox_shutdown.notified() => break,
+                () = &mut notified => break,
             }
         }
     })
 }
 
 fn spawn_route_pump(
+    ctx: &Arc<DaemonContext>,
     transport: &IrohTransport,
     engine: &Arc<DaemonEngine>,
     shutdown_notify: &Arc<Notify>,
 ) -> JoinHandle<()> {
     let mut rx = transport.subscribe_route_changes();
+    let route_ctx = Arc::clone(ctx);
     let route_engine = Arc::clone(engine);
     let route_shutdown = Arc::clone(shutdown_notify);
     tokio::spawn(async move {
         loop {
+            let notified = route_shutdown.notified();
+            tokio::pin!(notified);
+            if route_ctx.is_shutting_down() {
+                break;
+            }
             tokio::select! {
                 res = rx.recv() => {
                     match res {
@@ -565,7 +582,7 @@ fn spawn_route_pump(
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
-                () = route_shutdown.notified() => break,
+                () = &mut notified => break,
             }
         }
     })
@@ -583,6 +600,8 @@ async fn run_accept_loop(
     let mut conn_tasks: Vec<JoinHandle<()>> = Vec::new();
 
     loop {
+        let notified = loop_shutdown.notified();
+        tokio::pin!(notified);
         if loop_ctx.is_shutting_down() {
             break;
         }
@@ -602,7 +621,7 @@ async fn run_accept_loop(
                     }
                 }
             }
-            () = loop_shutdown.notified() => {
+            () = &mut notified => {
                 debug!("daemon loop received shutdown signal");
                 break;
             }
@@ -617,6 +636,10 @@ async fn run_accept_loop(
     })
     .await;
 
+    loop_shutdown.notify_waiters();
+    pumps.wire.abort();
+    pumps.route.abort();
+    pumps.outbox.abort();
     let _ = pumps.wire.await;
     let _ = pumps.route.await;
     let _ = pumps.outbox.await;
