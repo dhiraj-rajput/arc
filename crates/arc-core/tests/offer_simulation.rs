@@ -394,6 +394,31 @@ fn outbox_cancel_for_identity_sweep_expired_and_policy_edges() {
     );
 }
 
+fn eval_with(
+    summary: &OfferSummary,
+    trust: &PeerTrustSnapshot,
+    pending_total: usize,
+    pending_from_peer: usize,
+    hour_utc: u8,
+    cfg: &PolicyConfig,
+    limiter: &mut UnknownRateLimiter,
+) -> PolicyDecision {
+    evaluate_offer_policy(
+        &PolicyEvalInput {
+            peer: [3u8; 32],
+            summary,
+            trust,
+            pending_total,
+            pending_from_peer,
+            available_dest_bytes: 1_000_000,
+            hour_utc,
+            config: cfg,
+            now_unix: 100,
+        },
+        limiter,
+    )
+}
+
 #[test]
 fn policy_same_day_quiet_hours_extension_and_over_cap() {
     let mut limiter = UnknownRateLimiter::default();
@@ -414,52 +439,49 @@ fn policy_same_day_quiet_hours_extension_and_over_cap() {
             dest_dir: None,
         }),
     };
-    let dec_qh = evaluate_offer_policy(
-        &PolicyEvalInput {
-            peer: [3u8; 32],
-            summary: &make_summary([3u8; 16], 500, 1_000_000, "script.exe"),
-            trust: &trusted_ext,
-            pending_total: 0,
-            pending_from_peer: 0,
-            available_dest_bytes: 1_000_000,
-            hour_utc: 3,
-            config: &cfg,
-            now_unix: 100,
-        },
-        &mut limiter,
+    let exe = make_summary([3u8; 16], 500, 1_000_000, "script.exe");
+    let big = make_summary(
+        [7u8; 16],
+        cfg.max_offer_bytes.saturating_add(1),
+        1_000_000,
+        "a.png",
     );
-    assert_eq!(dec_qh, PolicyDecision::QueueSilent);
 
-    let dec_ext = evaluate_offer_policy(
-        &PolicyEvalInput {
-            peer: [3u8; 32],
-            summary: &make_summary([4u8; 16], 500, 1_000_000, "script.exe"),
-            trust: &trusted_ext,
-            pending_total: 0,
-            pending_from_peer: 0,
-            available_dest_bytes: 1_000_000,
-            hour_utc: 12,
-            config: &cfg,
-            now_unix: 101,
-        },
-        &mut limiter,
+    assert_eq!(
+        eval_with(&exe, &trusted_ext, 0, 0, 3, &cfg, &mut limiter),
+        PolicyDecision::QueueSilent
     );
-    assert_eq!(dec_ext, PolicyDecision::PendingNotify);
-
-    let dec_cap = evaluate_offer_policy(
-        &PolicyEvalInput {
-            peer: [3u8; 32],
-            summary: &make_summary([5u8; 16], 500, 1_000_000, "a.png"),
-            trust: &trusted_ext,
-            pending_total: cfg.max_pending,
-            pending_from_peer: 0,
-            available_dest_bytes: 1_000_000,
-            hour_utc: 12,
-            config: &cfg,
-            now_unix: 102,
-        },
-        &mut limiter,
+    assert_eq!(
+        eval_with(&exe, &trusted_ext, 0, 0, 12, &cfg, &mut limiter),
+        PolicyDecision::PendingNotify
     );
-    assert!(matches!(dec_cap, PolicyDecision::RejectOverCap { .. }));
+    assert!(matches!(
+        eval_with(
+            &exe,
+            &trusted_ext,
+            cfg.max_pending,
+            0,
+            12,
+            &cfg,
+            &mut limiter
+        ),
+        PolicyDecision::RejectOverCap { .. }
+    ));
+    assert!(matches!(
+        eval_with(
+            &exe,
+            &trusted_ext,
+            0,
+            cfg.max_per_peer,
+            12,
+            &cfg,
+            &mut limiter
+        ),
+        PolicyDecision::RejectOverCap { .. }
+    ));
+    assert!(matches!(
+        eval_with(&big, &trusted_ext, 0, 0, 12, &cfg, &mut limiter),
+        PolicyDecision::RejectOverCap { .. }
+    ));
     assert!(next_backoff_secs(20, 42) <= OUTBOX_BACKOFF_CAP_SECS);
 }
