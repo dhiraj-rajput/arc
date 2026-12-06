@@ -3,6 +3,7 @@
 
 pub mod engine;
 pub mod error;
+#[cfg(any(test, feature = "test-util"))]
 pub mod fakes;
 pub mod outbox;
 pub mod policy;
@@ -27,7 +28,7 @@ pub use policy::{
 };
 pub use state::{
     DECLINE_COOLDOWN_SECS, DEFAULT_OFFER_TTL_SECS, InboundInsertOutcome, MAX_PENDING_OFFERS,
-    OfferDirection, OfferRecord, OfferState, PendingOfferStore, encode_hex,
+    OfferDirection, OfferRecord, OfferState, PendingOfferStore, decode_hex, encode_hex,
 };
 pub use telemetry::{DEFAULT_EWMA_ALPHA, RateEstimator, TransferSnapshot};
 pub use traits::{

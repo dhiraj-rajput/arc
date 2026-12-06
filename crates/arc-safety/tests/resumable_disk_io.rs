@@ -1,18 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Resumable disk I/O, preallocation, partial corruption recovery, mtime clamping, FAT32 limits,
-//! reflink/dedup copy, and bounded async disk write queue tests
-//! (Catalog: `C09`–`C12`, `C15`, `C21`, `D04`–`D05`, `D17`–`D18`, `F13`–`F14`, `L04`).
+//! Resumable disk I/O, preallocation, partial corruption recovery, FAT32 limits and
+//! reflink/dedup copy tests (Catalog: `C09`–`C12`, `C15`, `D04`–`D05`, `D17`–`D18`).
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
-use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
 
 use arc_safety::{
-    DiskWriteQueue, FAT32_MAX_FILE_SIZE, HashPool, ResumableReceiverFile, SafetyError,
-    atomic_rename_or_copy, check_fat32_limit, copy_or_reflink, is_disk_full_error,
-    preallocate_file, set_safe_mtime, validate_fat32_size,
+    FAT32_MAX_FILE_SIZE, ResumableReceiverFile, SafetyError, atomic_rename_or_copy,
+    check_fat32_limit, copy_or_reflink, is_disk_full_error, preallocate_file, validate_fat32_size,
 };
 use tempfile::TempDir;
 
@@ -160,30 +156,6 @@ fn c12_atomic_rename_or_copy_and_c15_fat32_limit() {
 }
 
 #[test]
-fn c21_set_safe_mtime_clamps_future_timestamps() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("timed.txt");
-    fs::write(&path, b"time").unwrap();
-
-    let now_unix: i64 = 1_750_000_000;
-    let future_unix: i64 = now_unix + 90_000;
-    set_safe_mtime(&path, future_unix, now_unix).unwrap();
-
-    let modified = fs::metadata(&path).unwrap().modified().unwrap();
-    let secs = modified.duration_since(UNIX_EPOCH).unwrap().as_secs();
-    assert!(secs <= u64::try_from(now_unix).unwrap());
-    assert_eq!(secs, u64::try_from(now_unix).unwrap());
-
-    let past_unix: i64 = now_unix - 3_600;
-    set_safe_mtime(&path, past_unix, now_unix).unwrap();
-    let modified_past = fs::metadata(&path).unwrap().modified().unwrap();
-    assert_eq!(
-        modified_past.duration_since(UNIX_EPOCH).unwrap(),
-        Duration::from_secs(u64::try_from(past_unix).unwrap())
-    );
-}
-
-#[test]
 fn d17_d18_copy_or_reflink_preserves_bytes_and_strips_exec_bits() {
     let dir = TempDir::new().unwrap();
     let src = dir.path().join("existing.sh");
@@ -206,88 +178,6 @@ fn d17_d18_copy_or_reflink_preserves_bytes_and_strips_exec_bits() {
         assert_eq!(mode & 0o111, 0);
         assert_eq!(mode, 0o600);
     }
-}
-
-#[tokio::test]
-async fn f13_f14_l04_hash_pool_and_bounded_write_queue_backpressure() {
-    let dir = TempDir::new().unwrap();
-    let source_a = dir.path().join("source_a.bin");
-    let source_b = dir.path().join("source_b.bin");
-    let dest_a = dir.path().join("out_a.bin");
-    let dest_b = dir.path().join("out_b.bin");
-
-    // Two distinct 256 KiB payloads split into 16 KiB chunks (16 chunks each).
-    let payload_a: Vec<u8> = (0..262_144usize)
-        .map(|i| u8::try_from(i % 251).unwrap())
-        .collect();
-    let payload_b: Vec<u8> = (0..262_144usize)
-        .map(|i| u8::try_from((i + 7) % 241).unwrap())
-        .collect();
-    fs::write(&source_a, &payload_a).unwrap();
-    fs::write(&source_b, &payload_b).unwrap();
-
-    let pool = HashPool::new().unwrap();
-    let (hash_a, fp_a) = pool.hash_file_checked(&source_a).unwrap();
-    let (hash_b, fp_b) = pool.hash_file_checked(&source_b).unwrap();
-    assert_eq!(fp_a.size, u64::try_from(payload_a.len()).unwrap());
-    assert_eq!(hash_a, *blake3::hash(&payload_a).as_bytes());
-    assert_eq!(hash_b, *blake3::hash(&payload_b).as_bytes());
-
-    let file_a = Arc::new(
-        ResumableReceiverFile::open_or_create(&dest_a, fp_a.size, hash_a, |_| Ok(10_000_000))
-            .unwrap(),
-    );
-    let file_b = Arc::new(
-        ResumableReceiverFile::open_or_create(&dest_b, fp_b.size, hash_b, |_| Ok(10_000_000))
-            .unwrap(),
-    );
-
-    // Small bounded capacity (2) forces backpressure across 16+16 concurrent chunk submissions.
-    let queue = DiskWriteQueue::new(2).unwrap();
-    assert_eq!(queue.capacity(), 2);
-
-    let mut receipts = Vec::new();
-    let parts_a: Vec<&[u8]> = payload_a.chunks(16_384).collect();
-    let parts_b: Vec<&[u8]> = payload_b.chunks(16_384).collect();
-    for idx in (0..parts_a.len()).rev() {
-        let offset = u64::try_from(idx * 16_384).unwrap();
-        let blk_a = parts_a[idx];
-        let blk_b = parts_b[idx];
-        receipts.push(
-            queue
-                .submit_chunk(
-                    Arc::clone(&file_a),
-                    offset,
-                    blk_a.to_vec(),
-                    *blake3::hash(blk_a).as_bytes(),
-                )
-                .await
-                .unwrap(),
-        );
-        receipts.push(
-            queue
-                .submit_chunk(
-                    Arc::clone(&file_b),
-                    offset,
-                    blk_b.to_vec(),
-                    *blake3::hash(blk_b).as_bytes(),
-                )
-                .await
-                .unwrap(),
-        );
-    }
-
-    for receipt in receipts {
-        receipt.wait().await.unwrap();
-    }
-
-    queue.shutdown().await.unwrap();
-
-    Arc::try_unwrap(file_a).unwrap().commit().unwrap();
-    Arc::try_unwrap(file_b).unwrap().commit().unwrap();
-
-    assert_eq!(fs::read(&dest_a).unwrap(), payload_a);
-    assert_eq!(fs::read(&dest_b).unwrap(), payload_b);
 }
 
 #[test]
@@ -355,11 +245,7 @@ fn resumable_error_paths_abort_and_reopen_truncate() {
         Err(SafetyError::HashMismatch { .. })
     ));
 
-    // set_safe_mtime negative timestamp & copy_or_reflink error paths
-    let mtime_target = dir.path().join("mtime.txt");
-    fs::write(&mtime_target, b"m").unwrap();
-    set_safe_mtime(&mtime_target, -100, 1_000_000).unwrap();
-
+    // copy_or_reflink error paths
     assert!(matches!(
         copy_or_reflink(&dir.path().join("missing.bin"), &dir.path().join("out.bin")),
         Err(SafetyError::PathNotFound { .. })
@@ -369,53 +255,11 @@ fn resumable_error_paths_abort_and_reopen_truncate() {
         Err(SafetyError::InvalidPath(_))
     ));
     assert!(atomic_rename_or_copy(&dir.path().join("missing"), &dir.path().join("dst")).is_err());
-
-    #[cfg(unix)]
-    {
-        let link = dir.path().join("sym.txt");
-        std::os::unix::fs::symlink(&mtime_target, &link).unwrap();
-        assert!(matches!(
-            set_safe_mtime(&link, 100, 200),
-            Err(SafetyError::SymlinkAtDestination { .. })
-        ));
-    }
 }
 
-#[tokio::test]
-async fn c09_c15_resumable_open_errors_and_write_queue_edges() {
-    use arc_safety::{DiskWriteQueue, ResumableReceiverFile, SafetyError};
-    use std::fs;
-    use std::sync::Arc;
-    use tempfile::TempDir;
-
+#[test]
+fn c09_c15_resumable_open_errors() {
     let dir = TempDir::new().unwrap();
-    let payload = b"direct write queue payload";
-    let file_hash = *blake3::hash(payload).as_bytes();
-    let chunk_hash = *blake3::hash(payload).as_bytes();
-
-    // `DiskWriteQueue::new(0)` clamps capacity to 1; `write_chunk` direct await works cleanly.
-    let q = DiskWriteQueue::new(0).unwrap();
-    assert_eq!(q.capacity(), 1);
-    let dest = dir.path().join("wq.bin");
-    let recv = Arc::new(
-        ResumableReceiverFile::open_or_create(
-            &dest,
-            u64::try_from(payload.len()).unwrap(),
-            file_hash,
-            |_| Ok(1_000_000),
-        )
-        .unwrap(),
-    );
-    q.write_chunk(Arc::clone(&recv), 0, payload.to_vec(), chunk_hash)
-        .await
-        .unwrap();
-    q.shutdown().await.unwrap();
-    drop(recv);
-
-    // Dropping queue without explicit shutdown cleanly joins worker thread.
-    let implicit_drop_q = DiskWriteQueue::new(2).unwrap();
-    drop(implicit_drop_q);
-
     // Error paths: empty destination, parent is a file, `.arc-tmp` is a file, and symlinks.
     assert!(matches!(
         ResumableReceiverFile::open_or_create(std::path::Path::new(""), 4, [0; 32], |_| Ok(100)),

@@ -179,6 +179,7 @@ dependencies = [
 name = "arc-core"
 version = "0.1.0"
 dependencies = [
+ "arc-core",
  "arc-proto",
  "arc-safety",
  "arc-storage",
@@ -194,6 +195,7 @@ name = "arc-identity"
 version = "0.1.0"
 dependencies = [
  "age",
+ "arc-identity",
  "arc-safety",
  "blake3",
  "ed25519-dalek",
@@ -256,12 +258,10 @@ dependencies = [
  "blake3",
  "fs4",
  "proptest",
- "rayon",
  "reflink-copy",
  "rustix",
  "tempfile",
  "thiserror 2.0.21",
- "tokio",
  "unicode-normalization",
  "unicode-width",
 ]
@@ -1196,12 +1196,6 @@ dependencies = [
  "subtle",
  "zeroize",
 ]
-
-[[package]]
-name = "either"
-version = "1.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "elliptic-curve"
@@ -2288,21 +2282,6 @@ dependencies = [
  "tracing",
  "url",
  "zeroize",
-]
-
-[[package]]
-name = "iroh-bench"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "iroh",
- "iroh-blobs",
- "iroh-mdns-address-lookup",
- "n0-future",
- "noq-proto",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -3883,16 +3862,6 @@ dependencies = [
  "ref-cast",
  "serde",
  "smallvec",
-]
-
-[[package]]
-name = "rayon"
-version = "1.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
-dependencies = [
- "either",
- "rayon-core",
 ]
 
 [[package]]

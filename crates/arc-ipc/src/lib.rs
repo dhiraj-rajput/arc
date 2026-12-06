@@ -12,6 +12,8 @@ pub use framing::{
     read_bounded_line, write_json_line,
 };
 pub use lock::InstanceLock;
+#[cfg(unix)]
+pub use platform_ipc::current_unix_uid;
 pub use platform_ipc::{
     LocalIpcListener, LocalIpcStream, resolve_ipc_endpoint, resolve_ipc_endpoint_with,
 };

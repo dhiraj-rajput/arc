@@ -17,3 +17,8 @@ mutants.out/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Local secrets and logs
+.env
+.env.*
+*.log

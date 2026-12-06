@@ -222,8 +222,9 @@ impl AsyncWrite for LocalIpcStream {
     }
 }
 
+/// Effective Unix user ID of this process.
 #[cfg(unix)]
-fn current_unix_uid() -> Result<u32, IpcError> {
+pub fn current_unix_uid() -> Result<u32, IpcError> {
     use std::os::unix::fs::MetadataExt;
 
     if let Ok(meta) = std::fs::metadata("/proc/self") {

@@ -1,5 +1,7 @@
 # ADR 0001: Data Plane, Verified `iroh` 1.6 APIs, `redb` Version, and Congestion Control
 
+> Note: the throwaway code under `spikes/` was removed after these results were recorded; it remains in git history.
+
 - **Status:** Accepted for Phase 1–2 scaffolding (Gate G1 benchmark pending before Phase 3)
 - **Date:** 2026-12-03
 - **Deciders:** Arc engineering (Phase 0 Spike 1)

@@ -7,7 +7,7 @@ use super::{
     hash_file_blake3, resolve_collision, sanitize_component, sanitize_display, sanitize_rel_path,
     snapshot_file, verify_unchanged,
 };
-use crate::state::OfferDirection;
+use crate::state::{OfferDirection, decode_hex};
 
 impl<T, D, C, F, E> ArcEngine<T, D, C, F, E>
 where
@@ -226,7 +226,7 @@ where
     /// Cancels whatever `id` names: a running transfer, or an offer in either direction.
     /// The peer is told when an offer is involved.
     pub async fn cancel(&self, id: &str) -> Result<TransferSnapshot, CoreError> {
-        let offer = parse_offer_id(id).and_then(|offer_id| self.get_offer(&offer_id));
+        let offer = decode_hex::<16>(id).and_then(|offer_id| self.get_offer(&offer_id));
         let Some(offer) = offer.filter(|o| !o.state.is_terminal()) else {
             return self.cancel_transfer(id);
         };
@@ -406,13 +406,6 @@ where
         };
         Ok(store.list_history(limit)?)
     }
-}
-
-fn parse_offer_id(hex: &str) -> Option<[u8; 16]> {
-    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u128::from_str_radix(hex, 16).ok().map(u128::to_be_bytes)
 }
 
 fn verify_folder(path: &Path, files: &[HistoryFile]) -> VerifyOutcome {

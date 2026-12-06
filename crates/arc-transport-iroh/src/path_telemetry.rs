@@ -1,6 +1,6 @@
-//! Route, RTT, interface classification, transition telemetry, and bounded mDNS cache over `iroh` 1.6.
+//! Route, RTT, interface classification, and transition telemetry over `iroh` 1.6.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Mutex;
 
@@ -9,8 +9,6 @@ use iroh::endpoint::{Connection, TransportAddrUsage};
 use iroh::{Endpoint, TransportAddr};
 use tokio::sync::broadcast;
 
-/// Default bounded capacity for discovered conference-LAN mDNS peers (`E18`).
-pub const DEFAULT_MAX_MDNS_PEERS: usize = 256;
 const ROUTE_EVENT_CHANNEL_CAP: usize = 128;
 
 /// Normalized peer route category reported across telemetry and UI.
@@ -259,101 +257,6 @@ pub async fn path_telemetry(endpoint: &Endpoint, peer: iroh::EndpointId) -> Opti
         route: route.to_owned(),
         rtt_ms: None,
     })
-}
-
-/// Entry stored in [`MdnsPeerCache`] for bounded conference-LAN discovery (`E18`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MdnsPeerEntry {
-    /// Discovered peer endpoint ID.
-    pub endpoint_id: EndpointId,
-    /// Optional human-readable label observed locally.
-    pub label: Option<String>,
-    /// Unix timestamp (seconds) when last seen.
-    pub last_seen_unix: u64,
-}
-
-/// Bounded FIFO/LRU cache capping mDNS conference discovery state (`E18`).
-#[derive(Debug, Clone)]
-pub struct MdnsPeerCache {
-    cap: usize,
-    entries: VecDeque<MdnsPeerEntry>,
-    total_evicted: u64,
-}
-
-impl Default for MdnsPeerCache {
-    fn default() -> Self {
-        Self::new(DEFAULT_MAX_MDNS_PEERS)
-    }
-}
-
-impl MdnsPeerCache {
-    /// Creates an [`MdnsPeerCache`] holding at most `cap.max(1)` entries.
-    #[must_use]
-    pub fn new(cap: usize) -> Self {
-        let effective = cap.max(1);
-        Self {
-            cap: effective,
-            entries: VecDeque::with_capacity(effective),
-            total_evicted: 0,
-        }
-    }
-
-    /// Returns the configured maximum number of retained peers.
-    #[must_use]
-    pub const fn capacity(&self) -> usize {
-        self.cap
-    }
-
-    /// Returns the current number of cached peers (`<= capacity()`).
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Returns `true` when no peers are cached.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Total number of older entries evicted when overflowing `capacity()`.
-    #[must_use]
-    pub const fn total_evicted(&self) -> u64 {
-        self.total_evicted
-    }
-
-    /// Inserts or refreshes a discovered mDNS peer, evicting the oldest entry if full.
-    pub fn record(&mut self, endpoint_id: EndpointId, label: Option<String>, now_unix: u64) {
-        if let Some(pos) = self
-            .entries
-            .iter()
-            .position(|entry| entry.endpoint_id == endpoint_id)
-        {
-            self.entries.remove(pos);
-        } else if self.entries.len() >= self.cap && self.entries.pop_front().is_some() {
-            self.total_evicted = self.total_evicted.saturating_add(1);
-        }
-        self.entries.push_back(MdnsPeerEntry {
-            endpoint_id,
-            label,
-            last_seen_unix: now_unix,
-        });
-    }
-
-    /// Returns a bounded page of discovered peers (newest-first).
-    #[must_use]
-    pub fn list_page(&self, offset: usize, limit: usize) -> Vec<MdnsPeerEntry> {
-        if limit == 0 {
-            return Vec::new();
-        }
-        self.entries
-            .iter()
-            .rev()
-            .skip(offset)
-            .take(limit)
-            .cloned()
-            .collect()
-    }
 }
 
 /// Factual interface address classification (`E11`, `E19`).

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use arc_core::{DataPlane, ProbeStatus, Transport};
 use arc_transport_iroh::{
-    IrohConfig, IrohTransport, MdnsMode, MdnsPeerCache, NetworkMode, PathInfoSnapshot, RouteKind,
+    IrohConfig, IrohTransport, MdnsMode, NetworkMode, PathInfoSnapshot, RouteKind,
     classify_interface_addrs, path_info_from_connection,
 };
 use tempfile::TempDir;
@@ -200,38 +200,6 @@ async fn e11_e16_e19_doctor_probes_custom_relay_and_test_peer() {
     accept_task.abort();
     t.shutdown().await.unwrap();
     peer.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn e18_mdns_peer_cache_bounds_1000_conference_peers() {
-    let mut cache = MdnsPeerCache::default();
-    assert_eq!(cache.capacity(), 256);
-
-    for i in 0..1_000u32 {
-        let mut id = [0u8; 32];
-        id[..4].copy_from_slice(&i.to_be_bytes());
-        cache.record(id, Some(format!("peer-{i}")), u64::from(i));
-    }
-    assert_eq!(cache.len(), 256);
-    assert_eq!(cache.total_evicted(), 744);
-
-    let first_page = cache.list_page(0, 10);
-    assert_eq!(first_page.len(), 10);
-    assert_eq!(first_page[0].label.as_deref(), Some("peer-999"));
-
-    let tmp = TempDir::new().unwrap();
-    let mut cfg = IrohConfig::lan_only(tmp.path().join("cache"));
-    cfg.mdns = MdnsMode::Off;
-    cfg.loopback_only = true;
-    cfg.max_mdns_peers = 32;
-    let t = IrohTransport::bind(cfg).await.unwrap();
-    for i in 0..1_000u32 {
-        let mut id = [0u8; 32];
-        id[..4].copy_from_slice(&i.to_be_bytes());
-        t.record_mdns_peer(id, None, u64::from(i));
-    }
-    assert_eq!(t.list_mdns_peers(0, 100).len(), 32);
-    t.shutdown().await.unwrap();
 }
 
 #[tokio::test]

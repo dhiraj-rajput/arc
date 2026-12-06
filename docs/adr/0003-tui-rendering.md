@@ -1,5 +1,7 @@
 # ADR 0003: TUI Shell and 30 FPS Waiting Room Rendering Technique
 
+> Note: the throwaway code under `spikes/` was removed after these results were recorded; it remains in git history.
+
 - **Status:** Accepted
 - **Date:** 2026-12-03
 - **Related Decisions:** `docs/ARC-PLAN.md` §7.4, §8.2, §8.3, §15 (D3)

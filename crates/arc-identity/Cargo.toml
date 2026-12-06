@@ -8,6 +8,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# In-memory stand-ins for tests; never enabled in shipped binaries.
+test-util = []
+
 [dependencies]
 age.workspace = true
 arc-safety.workspace = true
@@ -26,5 +30,6 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+arc-identity = { workspace = true, features = ["test-util"] }
 proptest.workspace = true
 tempfile.workspace = true

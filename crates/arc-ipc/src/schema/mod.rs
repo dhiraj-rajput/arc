@@ -1,4 +1,5 @@
-//! JSON-RPC 2.0 schema types matching `packages/arc-share/src/ipc-types.ts` 1:1 with `ts-rs` export.
+//! JSON-RPC 2.0 schema types, exported with `ts-rs` and re-exported by
+//! `packages/arc-share/src/ipc-types.ts`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

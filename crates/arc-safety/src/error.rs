@@ -133,12 +133,4 @@ pub enum SafetyError {
         /// Maximum supported file size on FAT32 (`4_294_967_295`).
         limit: u64,
     },
-
-    /// Background disk write queue channel was closed unexpectedly.
-    #[error("disk write queue is closed")]
-    ChannelClosed,
-
-    /// Internal worker thread or thread pool failure.
-    #[error("worker pool error: {0}")]
-    WorkerFailure(String),
 }

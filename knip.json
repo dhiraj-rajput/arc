@@ -10,5 +10,5 @@
       "project": ["src/**/*.ts", "tests/**/*.ts"]
     }
   },
-  "ignore": ["spikes/**", "packages/arc-share/src/generated/**"]
+  "ignore": ["packages/arc-share/src/generated/**"]
 }

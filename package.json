@@ -2,12 +2,11 @@
   "name": "arc-monorepo",
   "private": true,
   "workspaces": [
-    "packages/*",
-    "spikes/ink-fps"
+    "packages/*"
   ],
   "scripts": {
-    "biome:check": "biome check packages spikes scripts",
-    "biome:fix": "biome check --write packages spikes scripts",
+    "biome:check": "biome check packages scripts",
+    "biome:fix": "biome check --write packages scripts",
     "typecheck": "tsc --noEmit",
     "knip": "knip",
     "test": "vitest run",

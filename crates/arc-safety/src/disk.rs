@@ -1,11 +1,10 @@
-//! Resumable disk I/O, preallocation, cross-device atomic publish, mtime clamping,
-//! FAT32 checks, and copy/reflink helpers (`C08`–`C12`, `C15`, `C21`, `D04`–`D05`, `D17`–`D18`).
+//! Resumable disk I/O, preallocation, cross-device atomic publish,
+//! FAT32 checks, and copy/reflink helpers (`C08`–`C12`, `C15`, `D04`–`D05`, `D17`–`D18`).
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, UNIX_EPOCH};
 
 use crate::error::SafetyError;
 use crate::path::{apply_safe_permissions, map_dir_err};
@@ -96,31 +95,6 @@ fn is_fat32_filesystem(dest_dir: &Path) -> bool {
         let _ = dest_dir;
         false
     }
-}
-
-/// Sets the modified timestamp of `path` clamped to `<= now_unix` (`C21`).
-pub fn set_safe_mtime(path: &Path, mtime_unix: i64, now_unix: i64) -> Result<(), SafetyError> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
-        return Err(SafetyError::SymlinkAtDestination {
-            path: path.to_path_buf(),
-        });
-    }
-
-    let clamped = mtime_unix.min(now_unix);
-    let target_time = if clamped >= 0 {
-        UNIX_EPOCH
-            .checked_add(Duration::from_secs(clamped.cast_unsigned()))
-            .unwrap_or(UNIX_EPOCH)
-    } else {
-        UNIX_EPOCH
-            .checked_sub(Duration::from_secs(clamped.unsigned_abs()))
-            .unwrap_or(UNIX_EPOCH)
-    };
-
-    let file = OpenOptions::new().write(true).open(path)?;
-    file.set_modified(target_time)?;
-    Ok(())
 }
 
 /// Atomically moves `src` to `dst`, falling back to `copy + fsync + rename` on `EXDEV` (`C12`).

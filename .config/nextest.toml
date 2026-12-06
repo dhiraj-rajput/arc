@@ -3,5 +3,5 @@
 max-threads = 2
 
 [[profile.default.overrides]]
-filter = 'package(arcd) | package(arc-transport-iroh) | package(arc-bench) | package(iroh-bench)'
+filter = 'package(arcd) | package(arc-transport-iroh) | package(arc-bench)'
 test-group = 'iroh-integration'

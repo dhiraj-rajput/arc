@@ -1,5 +1,7 @@
 # Phase 0 Spike 1 — `iroh` 1.6.0 + `iroh-blobs` 0.105.0 Loopback Benchmark
 
+> Note: the throwaway code under `spikes/` was removed after these results were recorded; it remains in git history.
+
 - **Date:** 2026-12-03
 - **Binary:** `spikes/iroh-bench/src/main.rs` (`iroh-bench 0.1.0`, release LTO build)
 - **Status:** **COMPLETE** — all 5 benchmark configurations executed (3 runs each, 256 MiB random payload, loopback disk-to-disk).

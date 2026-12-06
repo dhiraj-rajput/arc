@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use arc_safety::{
-    ArcIgnore, FileFingerprint, HashPool, SafetyError, ScanOptions, scan_sender_path_with_opts,
+    ArcIgnore, FileFingerprint, SafetyError, ScanOptions, scan_sender_path_with_opts,
     snapshot_file, verify_unchanged,
 };
 use tempfile::TempDir;
@@ -94,16 +94,12 @@ fn b10_unreadable_entries_skip_by_default_and_fail_in_strict_mode() {
 }
 
 #[test]
-fn b11_b12_b13_d13_drift_snapshot_and_hash_pool_detect_changes_and_deletion() {
+fn b11_b12_b13_d13_drift_snapshot_detects_changes_and_deletion() {
     let dir = TempDir::new().unwrap();
     let file_path = dir.path().join("data.bin");
     fs::write(&file_path, b"initial payload").unwrap();
 
-    let pool = HashPool::new().unwrap();
-    assert!(pool.num_threads() >= 1);
-
-    let (digest, fp) = pool.hash_file_checked(&file_path).unwrap();
-    assert_eq!(digest, *blake3::hash(b"initial payload").as_bytes());
+    let fp = snapshot_file(&file_path).unwrap();
     verify_unchanged(&file_path, &fp).unwrap();
 
     // B11 / B12 / D13: content/size change detected by verify_unchanged.
@@ -140,10 +136,6 @@ fn b11_b12_b13_d13_drift_snapshot_and_hash_pool_detect_changes_and_deletion() {
     fs::remove_file(&file_path).unwrap();
     assert!(matches!(
         verify_unchanged(&file_path, &current),
-        Err(SafetyError::SourceDeleted { .. })
-    ));
-    assert!(matches!(
-        pool.hash_file_checked(&file_path),
         Err(SafetyError::SourceDeleted { .. })
     ));
 }

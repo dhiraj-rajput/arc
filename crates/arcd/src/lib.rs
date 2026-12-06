@@ -113,12 +113,6 @@ pub struct StartedDaemon {
 }
 
 impl StartedDaemon {
-    /// Requests graceful shutdown without waiting for task completion.
-    pub fn trigger_shutdown(&self) {
-        self.ctx.request_shutdown();
-        self.shutdown_notify.notify_waiters();
-    }
-
     /// Triggers graceful shutdown and waits for the daemon loop and transport to close cleanly.
     pub async fn shutdown(self) -> anyhow::Result<()> {
         self.ctx.request_shutdown();

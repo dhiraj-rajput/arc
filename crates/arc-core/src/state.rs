@@ -8,7 +8,7 @@ use crate::error::CoreError;
 use crate::traits::{EndpointId, OfferId, RootHash};
 
 /// Maximum number of concurrent pending inbound offers (`L10`).
-pub const MAX_PENDING_OFFERS: usize = 20;
+pub const MAX_PENDING_OFFERS: usize = crate::policy::DEFAULT_MAX_PENDING_OFFERS;
 
 /// Cooldown window (seconds) during which a repeat of a declined `(peer, root_hash)` offer is dropped (§6.4).
 pub const DECLINE_COOLDOWN_SECS: u64 = 600;
@@ -461,6 +461,22 @@ impl PendingOfferStore {
 
         Ok(snapshot)
     }
+}
+
+/// Parses exactly `2 * N` hex digits (either case) into bytes.
+#[must_use]
+pub fn decode_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+    if pairs.len() != N || !rest.is_empty() {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (slot, &[high, low]) in out.iter_mut().zip(pairs) {
+        let high = char::from(high).to_digit(16)?;
+        let low = char::from(low).to_digit(16)?;
+        *slot = u8::try_from((high << 4) | low).ok()?;
+    }
+    Some(out)
 }
 
 /// Encodes arbitrary bytes as lowercase hexadecimal.

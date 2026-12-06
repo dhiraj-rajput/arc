@@ -8,6 +8,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# In-memory stand-ins for tests; never enabled in shipped binaries.
+test-util = []
+
 [dependencies]
 arc-proto.workspace = true
 arc-safety.workspace = true
@@ -17,5 +21,6 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+arc-core = { workspace = true, features = ["test-util"] }
 proptest.workspace = true
 tempfile.workspace = true

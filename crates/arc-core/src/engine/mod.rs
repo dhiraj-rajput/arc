@@ -716,22 +716,8 @@ fn hash_file_blake3(path: &Path) -> Result<([u8; 32], u64), CoreError> {
 
 /// Parses a 64-character hex string into a 32-byte [`EndpointId`].
 pub fn parse_endpoint_id(hex: &str) -> Result<EndpointId, CoreError> {
-    let trimmed = hex.trim();
-    if trimmed.len() != 64 {
-        return Err(CoreError::InvalidEndpointId(format!(
-            "expected 64 hex chars, got {}",
-            trimmed.len()
-        )));
-    }
-    let mut out = [0u8; 32];
-    for (idx, chunk) in trimmed.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let hi = decode_nibble(chunk[0])?;
-        let lo = decode_nibble(chunk[1])?;
-        if let Some(slot) = out.get_mut(idx) {
-            *slot = (hi << 4) | lo;
-        }
-    }
-    Ok(out)
+    crate::state::decode_hex(hex.trim())
+        .ok_or_else(|| CoreError::InvalidEndpointId("expected 64 hex chars".to_owned()))
 }
 
 fn sanitize_note(raw: &str) -> String {
@@ -740,15 +726,4 @@ fn sanitize_note(raw: &str) -> String {
         s.pop();
     }
     s
-}
-
-fn decode_nibble(b: u8) -> Result<u8, CoreError> {
-    match b {
-        b'0'..=b'9' => Ok(b.saturating_sub(b'0')),
-        b'a'..=b'f' => Ok(b.saturating_sub(b'a').saturating_add(10)),
-        b'A'..=b'F' => Ok(b.saturating_sub(b'A').saturating_add(10)),
-        _ => Err(CoreError::InvalidEndpointId(
-            "non-hex character in endpoint id".to_owned(),
-        )),
-    }
 }

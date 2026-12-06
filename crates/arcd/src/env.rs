@@ -159,7 +159,7 @@ fn temp_fallback_data_dir(env_get: &impl Fn(&str) -> Option<String>) -> PathBuf 
         .map_or_else(std::env::temp_dir, PathBuf::from);
     #[cfg(unix)]
     {
-        let uid = current_unix_uid().unwrap_or(0);
+        let uid = arc_ipc::current_unix_uid().unwrap_or(0);
         base.join(format!("arc-data-{uid}"))
     }
     #[cfg(not(unix))]
@@ -200,28 +200,7 @@ fn ensure_writable_dir(dir: &Path) -> anyhow::Result<()> {
 #[cfg(unix)]
 #[must_use]
 pub fn is_running_as_root() -> bool {
-    current_unix_uid() == Some(0)
-}
-
-#[cfg(unix)]
-fn current_unix_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-
-    if let Ok(meta) = fs::metadata("/proc/self") {
-        return Some(meta.uid());
-    }
-
-    let probe = std::env::temp_dir().join(format!(".arc-arcd-uid-{}", std::process::id()));
-    let _ = fs::remove_file(&probe);
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-        .ok()?;
-    let uid = file.metadata().ok()?.uid();
-    drop(file);
-    let _ = fs::remove_file(&probe);
-    Some(uid)
+    arc_ipc::current_unix_uid().is_ok_and(|uid| uid == 0)
 }
 
 #[cfg(unix)]

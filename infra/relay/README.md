@@ -35,3 +35,12 @@ Minimal hardened deployment using the official Alpine-based `n0computer/iroh-rel
 arc daemon start --relay-url https://relay.example.org
 arc send ./archive.tar.zst --force-relay --relay-url https://relay.example.org
 ```
+
+## Local relay without TLS
+
+`relay.local.toml` runs an HTTP-only relay for offline experiments (no certificates, never expose it publicly):
+
+```bash
+iroh-relay -c infra/relay/relay.local.toml
+arc daemon start --relay-url http://127.0.0.1:3340
+```

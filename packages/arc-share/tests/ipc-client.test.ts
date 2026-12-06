@@ -3,29 +3,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import * as GeneratedIpc from "../src/generated/ipc.js";
 import { IpcClient, IpcError, MAX_IPC_LINE_BYTES, resolveIpcEndpoint } from "../src/ipc-client.js";
-import type {
-  DoctorResult,
-  GetParams,
-  GetResult,
-  Handshake,
-  HandshakeParams,
-  HistoryEntry,
-  HistoryParams,
-  HistoryResult,
-  JsonRpcNotification,
-  RecvParams,
-  RecvResult,
-  SendParams,
-  SendResult,
-  StatusResult,
-  TransferControlParams,
-  TransferControlResult,
-  TransferProgressEvent,
-  VerifyParams,
-  VerifyResult,
-} from "../src/ipc-types.js";
+import type { JsonRpcNotification } from "../src/ipc-types.js";
 
 let pipeCounter = 0;
 const cleanups: Array<() => Promise<void>> = [];
@@ -258,110 +237,5 @@ describe("I01, I03, I04, I05: IpcClient over node:net", () => {
     const hs = await client.handshake("0.1.0");
     expect(hs.daemonVersion).toBe("0.1.0");
     client.close();
-  });
-
-  it("matches ts-rs generated IPC schema types and protocol version", () => {
-    const _hsParams: GeneratedIpc.HandshakeParams = {
-      clientVersion: "0.1.0",
-      protocolVersion: GeneratedIpc.IPC_PROTOCOL_VERSION,
-    } satisfies HandshakeParams;
-    const _hs: GeneratedIpc.Handshake = {
-      daemonVersion: "0.1.0",
-      protocolVersion: 1,
-      capabilities: ["send"],
-    } satisfies Handshake;
-    const _sendParams: GeneratedIpc.SendParams = { paths: ["/tmp/a"] } satisfies SendParams;
-    const _sendRes: GeneratedIpc.SendResult = {
-      transferId: "1",
-      state: "completed",
-    } satisfies SendResult;
-    const _getParams: GeneratedIpc.GetParams = { ticket: "arc1_00" } satisfies GetParams;
-    const _getRes: GeneratedIpc.GetResult = {
-      transferId: "1",
-      outDir: "/tmp",
-      filesReceived: 1,
-      bytesReceived: 10,
-    } satisfies GetResult;
-    const _recvParams: GeneratedIpc.RecvParams = { auto: false } satisfies RecvParams;
-    const _recvRes: GeneratedIpc.RecvResult = {
-      active: false,
-      transfersCompleted: 0,
-    } satisfies RecvResult;
-    const _docRes: GeneratedIpc.DoctorResult = { ok: true, checks: [] } satisfies DoctorResult;
-    const _statusRes: GeneratedIpc.StatusResult = {
-      running: true,
-      version: "0.1.0",
-      uptimeSecs: 1,
-      activeTransfers: 0,
-    } satisfies StatusResult;
-    const _progressEv: GeneratedIpc.TransferProgressEvent = {
-      transferId: "tx-1",
-      state: "transferring",
-      bytesTransferred: 50,
-      totalBytes: 100,
-      filesDone: 0,
-      filesTotal: 1,
-      route: "direct",
-      rttMs: 12,
-      throughputBytesPerSec: 1024,
-      etaSecs: 1,
-      stalled: false,
-      chunksVerified: 2,
-    } satisfies TransferProgressEvent;
-    const _verifyParams: GeneratedIpc.VerifyParams = {
-      path: "/tmp/file.bin",
-    } satisfies VerifyParams;
-    const _verifyRes: GeneratedIpc.VerifyResult = {
-      path: "/tmp/file.bin",
-      ok: true,
-      expectedHash: "aa".repeat(32),
-      actualHash: "aa".repeat(32),
-      bytes: 128,
-      message: "ok",
-    } satisfies VerifyResult;
-    const _historyParams: GeneratedIpc.HistoryParams = { limit: 10 } satisfies HistoryParams;
-    const _historyEntry: GeneratedIpc.HistoryEntry = {
-      transferId: "tx-1",
-      direction: "get",
-      peerOrTicket: "peer-1",
-      rootHash: "bb".repeat(32),
-      files: 1,
-      totalBytes: 128,
-      destPath: "/tmp/file.bin",
-      completedAtUnix: 100,
-      status: "completed",
-    } satisfies HistoryEntry;
-    const _historyRes: GeneratedIpc.HistoryResult = {
-      entries: [_historyEntry],
-    } satisfies HistoryResult;
-    const _ctrlParams: GeneratedIpc.TransferControlParams = {
-      transferId: "tx-1",
-    } satisfies TransferControlParams;
-    const _ctrlRes: GeneratedIpc.TransferControlResult = {
-      transferId: "tx-1",
-      state: "paused",
-    } satisfies TransferControlResult;
-
-    expect(GeneratedIpc.IPC_PROTOCOL_VERSION).toBe(1);
-    expect([
-      _hsParams,
-      _hs,
-      _sendParams,
-      _sendRes,
-      _getParams,
-      _getRes,
-      _recvParams,
-      _recvRes,
-      _docRes,
-      _statusRes,
-      _progressEv,
-      _verifyParams,
-      _verifyRes,
-      _historyParams,
-      _historyEntry,
-      _historyRes,
-      _ctrlParams,
-      _ctrlRes,
-    ]).toHaveLength(18);
   });
 });

@@ -12,7 +12,6 @@ members = [
     "crates/arcd",
     "crates/arc-bench",
     "crates/xtask",
-    "spikes/iroh-bench",
 ]
 
 [workspace.package]
@@ -50,7 +49,6 @@ iroh-blobs = { version = "0.105", default-features = false, features = ["fs-stor
 iroh-mdns-address-lookup = "0.6"
 noq-proto = "1.6"
 redb = "4"
-rayon = "1"
 reflink-copy = "0.1"
 rustix = { version = "1", features = ["fs"] }
 blake3 = { version = "1.8", features = ["rayon", "mmap"] }

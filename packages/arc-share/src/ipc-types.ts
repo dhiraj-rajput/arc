@@ -1,4 +1,6 @@
-export const IPC_PROTOCOL_VERSION = 1;
+import type * as generated from "./generated/ipc.js";
+
+export { IPC_PROTOCOL_VERSION } from "./generated/ipc.js";
 
 type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -40,271 +42,47 @@ export interface JsonRpcNotification<TParams = JsonValue> {
   params?: TParams | undefined;
 }
 
-export interface HandshakeParams {
-  clientVersion: string;
-  protocolVersion: number;
-}
+/** Lets callers pass `undefined` for optional fields under `exactOptionalPropertyTypes`. */
+type Loose<T> = {
+  [K in keyof T]: Record<never, never> extends Pick<T, K> ? T[K] | undefined : T[K];
+};
 
-export interface Handshake {
-  daemonVersion: string;
-  protocolVersion: number;
-  capabilities: string[];
-}
-
-export interface SendParams {
-  paths: string[];
-  to?: string | undefined;
-  note?: string | undefined;
-  lanOnly?: boolean | undefined;
-  forceRelay?: boolean | undefined;
-  relayUrl?: string | undefined;
-  approve?: boolean | undefined;
-}
-
-export interface SendResult {
-  transferId: string;
-  ticket?: string | undefined;
-  state: "completed" | "queued" | "declined" | "deferred";
-}
-
-export interface GetParams {
-  ticket: string;
-  outDir?: string | undefined;
-  lanOnly?: boolean | undefined;
-  forceRelay?: boolean | undefined;
-  relayUrl?: string | undefined;
-}
-
-export interface GetResult {
-  transferId: string;
-  outDir: string;
-  filesReceived: number;
-  bytesReceived: number;
-}
-
-export interface RecvParams {
-  outDir?: string | undefined;
-  auto?: boolean | undefined;
-}
-
-export interface RecvResult {
-  active: boolean;
-  transfersCompleted: number;
-}
-
-export interface DoctorCheck {
-  name: string;
-  status: "ok" | "warn" | "fail";
-  detail: string;
-}
-
-export interface DoctorParams {
-  peer?: string | undefined;
-  probeRelay?: boolean | undefined;
-}
-
-export interface DoctorResult {
-  ok: boolean;
-  checks: DoctorCheck[];
-}
-
-export interface StatusResult {
-  running: boolean;
-  pid?: number | undefined;
-  version: string;
-  uptimeSecs: number;
-  activeTransfers: number;
-  networkMode?: string | undefined;
-}
-
-export interface TransferProgressEvent {
-  transferId: string;
-  state: string;
-  bytesTransferred: number;
-  totalBytes: number;
-  filesDone: number;
-  filesTotal: number;
-  route?: string | undefined;
-  rttMs?: number | undefined;
-  throughputBytesPerSec?: number | undefined;
-  etaSecs?: number | undefined;
-  stalled?: boolean | undefined;
-  chunksVerified?: number | undefined;
-}
-
-export interface RouteChangedEvent {
-  transferId?: string | undefined;
-  peerId: string;
-  fromRoute?: string | undefined;
-  toRoute: string;
-  rttMs?: number | undefined;
-  upgraded: boolean;
-}
-
-export interface VerifyParams {
-  path: string;
-}
-
-export interface VerifyResult {
-  path: string;
-  ok: boolean;
-  expectedHash: string;
-  actualHash: string;
-  bytes: number;
-  message: string;
-}
-
-export interface HistoryParams {
-  limit?: number | undefined;
-}
-
-export interface HistoryEntry {
-  transferId: string;
-  direction: string;
-  peerOrTicket: string;
-  rootHash: string;
-  files: number;
-  totalBytes: number;
-  destPath: string;
-  completedAtUnix: number;
-  status: string;
-}
-
-export interface HistoryResult {
-  entries: HistoryEntry[];
-}
-
-export interface TransferControlParams {
-  transferId: string;
-}
-
-export interface TransferControlResult {
-  transferId: string;
-  state: string;
-}
-
-export interface WhoamiResult {
-  identityFingerprint: string;
-  shortTag: string;
-  handle: string;
-  displayName: string;
-  deviceName: string;
-  endpointId: string;
-  listenAddrs: string[];
-  contactCount: number;
-}
-
-export interface PairStartParams {
-  displayName?: string | undefined;
-  autoConfirmSas?: boolean | undefined;
-}
-
-export interface PairStatusResult {
-  status: "idle" | "waiting" | "awaiting_peer" | "awaiting_sas" | "paired";
-  sessionId?: string | undefined;
-  peerHandle?: string | undefined;
-  peerFingerprint?: string | undefined;
-  sasWords: string[];
-}
-
-export interface PairStartResult {
-  code: string;
-  uri: string;
-  endpointId: string;
-  listenAddrs: string[];
-  expiresAtUnix: number;
-}
-
-export interface PairJoinParams {
-  code: string;
-  peerEndpointId: string;
-  peerAddr?: string | undefined;
-  autoConfirmSas?: boolean | undefined;
-}
-
-export interface PairJoinResult {
-  sessionId: string;
-  peerHandle: string;
-  peerFingerprint: string;
-  sasWords: string[];
-  status: string;
-}
-
-export interface PairConfirmParams {
-  sessionId: string;
-  accept: boolean;
-}
-
-export interface PairConfirmResult {
-  saved: boolean;
-  peerHandle?: string | undefined;
-}
-
-export interface ContactSummary {
-  handle: string;
-  fingerprint: string;
-  displayName: string;
-  previousDisplayNames: string[];
-  trustMode: string;
-  fullyTrusted: boolean;
-  deviceCount: number;
-  deviceEndpoints: string[];
-}
-
-export interface ContactsListResult {
-  contacts: ContactSummary[];
-}
-
-export interface ContactTrustParams {
-  target: string;
-  mode: string;
-  maxBytes?: number | undefined;
-  destDir?: string | undefined;
-  allowedExtensions?: string[] | undefined;
-  fullyTrusted?: boolean | undefined;
-}
-
-export interface ContactRevokeParams {
-  target: string;
-  devicePub?: string | undefined;
-}
-
-export interface ContactRevokeResult {
-  revoked: boolean;
-  abortedTransfers: number;
-}
-
-export interface OfferItem {
-  offerId: string;
-  fromLabel: string;
-  fromEndpoint: string;
-  fileCount: number;
-  totalBytes: number;
-  topNames: string[];
-  note?: string | undefined;
-  state: string;
-  expiresAtUnix: number;
-}
-
-export interface OffersListResult {
-  offers: OfferItem[];
-}
-
-export interface OfferRespondParams {
-  offerId: string;
-  outDir?: string | undefined;
-  selection?: number[] | undefined;
-  reason?: string | undefined;
-}
-
-export interface DaemonServiceParams {
-  configRoot?: string | undefined;
-  dryRun?: boolean | undefined;
-}
-
-export interface DaemonServiceResult {
-  action: string;
-  servicePath: string;
-  installed: boolean;
-  detail: string;
-}
+// Payload types come from the Rust schema (`crates/arc-ipc`); `cargo test` regenerates them.
+export type ContactRevokeParams = Loose<generated.ContactRevokeParams>;
+export type ContactRevokeResult = Loose<generated.ContactRevokeResult>;
+export type ContactSummary = Loose<generated.ContactSummary>;
+export type ContactTrustParams = Loose<generated.ContactTrustParams>;
+export type ContactsListResult = Loose<generated.ContactsListResult>;
+export type DaemonServiceParams = Loose<generated.DaemonServiceParams>;
+export type DaemonServiceResult = Loose<generated.DaemonServiceResult>;
+export type DoctorCheck = Loose<generated.DoctorCheck>;
+export type DoctorParams = Loose<generated.DoctorParams>;
+export type DoctorResult = Loose<generated.DoctorResult>;
+export type GetParams = Loose<generated.GetParams>;
+export type GetResult = Loose<generated.GetResult>;
+export type Handshake = Loose<generated.Handshake>;
+export type HandshakeParams = Loose<generated.HandshakeParams>;
+export type HistoryParams = Loose<generated.HistoryParams>;
+export type HistoryResult = Loose<generated.HistoryResult>;
+export type OfferItem = Loose<generated.OfferItem>;
+export type OfferRespondParams = Loose<generated.OfferRespondParams>;
+export type OffersListResult = Loose<generated.OffersListResult>;
+export type PairConfirmParams = Loose<generated.PairConfirmParams>;
+export type PairConfirmResult = Loose<generated.PairConfirmResult>;
+export type PairJoinParams = Loose<generated.PairJoinParams>;
+export type PairJoinResult = Loose<generated.PairJoinResult>;
+export type PairStartParams = Loose<generated.PairStartParams>;
+export type PairStartResult = Loose<generated.PairStartResult>;
+export type PairStatusResult = Loose<generated.PairStatusResult>;
+export type RecvParams = Loose<generated.RecvParams>;
+export type RecvResult = Loose<generated.RecvResult>;
+export type RouteChangedEvent = Loose<generated.RouteChangedEvent>;
+export type SendParams = Loose<generated.SendParams>;
+export type SendResult = Loose<generated.SendResult>;
+export type StatusResult = Loose<generated.StatusResult>;
+export type TransferControlParams = Loose<generated.TransferControlParams>;
+export type TransferControlResult = Loose<generated.TransferControlResult>;
+export type TransferProgressEvent = Loose<generated.TransferProgressEvent>;
+export type VerifyParams = Loose<generated.VerifyParams>;
+export type VerifyResult = Loose<generated.VerifyResult>;
+export type WhoamiResult = Loose<generated.WhoamiResult>;

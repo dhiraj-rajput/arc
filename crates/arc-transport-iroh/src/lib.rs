@@ -39,9 +39,8 @@ use crate::control::{ArcControlHandler, send_wire_over_endpoint};
 use crate::doctor::{MdnsState, run_doctor_probe};
 pub use crate::error::TransportError;
 pub use crate::path_telemetry::{
-    DEFAULT_MAX_MDNS_PEERS, InterfaceSummary, MdnsPeerCache, MdnsPeerEntry, PathInfoSnapshot,
-    PathTelemetry, RouteKind, RouteTransition, classify_interface_addrs, path_info_from_connection,
-    path_telemetry, telemetry_from_connection,
+    InterfaceSummary, PathInfoSnapshot, PathTelemetry, RouteKind, RouteTransition,
+    classify_interface_addrs, path_info_from_connection, path_telemetry, telemetry_from_connection,
 };
 use crate::path_telemetry::{TelemetryCache, record_endpoint_telemetry};
 pub use crate::plane::MAX_CONCURRENT_SMALL_IMPORTS;
@@ -65,7 +64,6 @@ struct IrohTransportInner {
     downloader: Downloader,
     memory_lookup: MemoryLookup,
     mdns_state: MdnsState,
-    mdns_cache: Mutex<MdnsPeerCache>,
     mode: NetworkMode,
     relay_urls: Vec<String>,
     connect_timeout: Duration,
@@ -164,7 +162,6 @@ impl IrohTransport {
                 downloader,
                 memory_lookup,
                 mdns_state,
-                mdns_cache: Mutex::new(MdnsPeerCache::new(config.max_mdns_peers)),
                 mode: config.mode,
                 relay_urls: config.relay_urls,
                 connect_timeout: config.connect_timeout,
@@ -299,27 +296,6 @@ impl IrohTransport {
     #[must_use]
     pub fn subscribe_route_changes(&self) -> broadcast::Receiver<RouteTransition> {
         self.inner.peer_telemetry.subscribe()
-    }
-
-    /// Records a discovered LAN peer into the bounded conference-LAN mDNS cache (`E18`).
-    pub fn record_mdns_peer(&self, peer: EndpointId, label: Option<String>, now_unix: u64) {
-        let mut guard = self
-            .inner
-            .mdns_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.record(peer, label, now_unix);
-    }
-
-    /// Returns a bounded, newest-first page of discovered LAN peers (`E18`).
-    #[must_use]
-    pub fn list_mdns_peers(&self, offset: usize, limit: usize) -> Vec<MdnsPeerEntry> {
-        let guard = self
-            .inner
-            .mdns_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.list_page(offset, limit)
     }
 
     /// Returns cached route/RTT telemetry for `peer` observed on recent connections.

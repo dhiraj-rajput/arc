@@ -1,6 +1,6 @@
 //! Transport configuration: congestion control, network and mDNS modes, QUIC windows.
 
-use super::{DEFAULT_MAX_MDNS_PEERS, Duration, PathBuf};
+use super::{Duration, PathBuf};
 
 /// Default QUIC per-stream receive window (`32 MiB`, ADR 0001 / ADR 0005).
 pub const STREAM_RWND_32_MIB: u32 = 32 * 1024 * 1024;
@@ -52,8 +52,6 @@ pub struct IrohConfig {
     pub mdns: MdnsMode,
     /// Optional custom relay server URLs (`RelayMode::Custom`); empty uses default N0 relays.
     pub relay_urls: Vec<String>,
-    /// Bounded cache size for conference-LAN mDNS discoveries (`E18`).
-    pub max_mdns_peers: usize,
     /// Timeout used for explicit connect / path probes (`E05`, `E20`).
     pub connect_timeout: Duration,
     /// When `true`, binds only `127.0.0.1:0` (ignored in `ForceRelay`, useful for loopback tests).
@@ -85,7 +83,6 @@ impl IrohConfig {
             mode: NetworkMode::LanOnly,
             mdns: MdnsMode::Advertise,
             relay_urls: Vec::new(),
-            max_mdns_peers: DEFAULT_MAX_MDNS_PEERS,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             loopback_only: false,
             tuned_quic_windows: true,
@@ -104,7 +101,6 @@ impl IrohConfig {
             mode: NetworkMode::Hybrid,
             mdns: MdnsMode::Advertise,
             relay_urls: Vec::new(),
-            max_mdns_peers: DEFAULT_MAX_MDNS_PEERS,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             loopback_only: false,
             tuned_quic_windows: true,
@@ -123,7 +119,6 @@ impl IrohConfig {
             mode: NetworkMode::ForceRelay,
             mdns: MdnsMode::Off,
             relay_urls: Vec::new(),
-            max_mdns_peers: DEFAULT_MAX_MDNS_PEERS,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             loopback_only: false,
             tuned_quic_windows: true,

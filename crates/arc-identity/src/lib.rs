@@ -18,9 +18,11 @@ pub use pairing::{
     PAIRING_SESSION_TIMEOUT_SECS, PAIRING_TTL_SECS, PairingCode, PairingInitiator,
     PairingResponder, PakeProvider, ResponderStepResult, derive_sas_words, render_pairing_uri,
 };
+#[cfg(any(test, feature = "test-util"))]
+pub use storage::MemoryKeyStore;
 pub use storage::{
-    AgeFileKeyStore, KeyStorage, MemoryKeyStore, OpenedKeyStore, OsKeyringStore,
-    check_keyfile_permissions, open_key_storage,
+    AgeFileKeyStore, KeyStorage, OpenedKeyStore, OsKeyringStore, check_keyfile_permissions,
+    open_key_storage,
 };
 pub use trust::{
     ContactRecord, DEFAULT_AUTO_ACCEPT_MAX_BYTES, MergeOutcome, RevocationSet, TrustMode,

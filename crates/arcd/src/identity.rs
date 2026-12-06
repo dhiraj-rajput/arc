@@ -604,24 +604,7 @@ impl DaemonIdentityManager {
     #[must_use]
     pub fn list_contacts(&self) -> ContactsListResult {
         let guard = self.lock();
-        let contacts = guard
-            .trust
-            .contacts()
-            .map(|c| ContactSummary {
-                handle: c.handle(),
-                fingerprint: c.fingerprint(),
-                display_name: c.display_name.clone(),
-                previous_display_names: c.previous_display_names.clone(),
-                trust_mode: c.trust.label().to_owned(),
-                fully_trusted: c.fully_trusted,
-                device_count: u64::try_from(c.devices.len()).unwrap_or(u64::MAX),
-                device_endpoints: c
-                    .devices
-                    .iter()
-                    .map(|d| encode_hex(&d.device_pub))
-                    .collect(),
-            })
-            .collect();
+        let contacts = guard.trust.contacts().map(contact_summary).collect();
         ContactsListResult { contacts }
     }
 
@@ -789,20 +772,7 @@ impl DaemonIdentityManager {
                 .trust
                 .set_trust(&identity_pub, trust, params.fully_trusted, now_unix)?;
         store.upsert_contact_blob(&updated.identity_pub, &updated.to_bytes()?)?;
-        Ok(ContactSummary {
-            handle: updated.handle(),
-            fingerprint: updated.fingerprint(),
-            display_name: updated.display_name.clone(),
-            previous_display_names: updated.previous_display_names.clone(),
-            trust_mode: updated.trust.label().to_owned(),
-            fully_trusted: updated.fully_trusted,
-            device_count: u64::try_from(updated.devices.len()).unwrap_or(u64::MAX),
-            device_endpoints: updated
-                .devices
-                .iter()
-                .map(|d| encode_hex(&d.device_pub))
-                .collect(),
-        })
+        Ok(contact_summary(&updated))
     }
 
     /// Revokes either a single lost device (`G14`) or an entire contact identity (`G10`, `F05`).
@@ -923,14 +893,22 @@ fn save_merged_contact(
 
 /// Decodes a 32-character hex offer/session ID into `[u8; 16]`.
 pub fn parse_hex_16(hex: &str) -> anyhow::Result<[u8; 16]> {
-    let trimmed = hex.trim();
-    if trimmed.len() != 32 {
-        bail!("expected 32 hex chars, got {}", trimmed.len());
+    arc_core::decode_hex(hex.trim()).context("expected 32 hex chars")
+}
+
+fn contact_summary(contact: &ContactRecord) -> ContactSummary {
+    ContactSummary {
+        handle: contact.handle(),
+        fingerprint: contact.fingerprint(),
+        display_name: contact.display_name.clone(),
+        previous_display_names: contact.previous_display_names.clone(),
+        trust_mode: contact.trust.label().to_owned(),
+        fully_trusted: contact.fully_trusted,
+        device_count: u64::try_from(contact.devices.len()).unwrap_or(u64::MAX),
+        device_endpoints: contact
+            .devices
+            .iter()
+            .map(|d| encode_hex(&d.device_pub))
+            .collect(),
     }
-    let mut out = [0u8; 16];
-    for (idx, chunk) in trimmed.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let chunk_str = std::str::from_utf8(chunk)?;
-        out[idx] = u8::from_str_radix(chunk_str, 16)?;
-    }
-    Ok(out)
 }

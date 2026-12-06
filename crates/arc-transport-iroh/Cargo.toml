@@ -24,4 +24,5 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+arc-core = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
