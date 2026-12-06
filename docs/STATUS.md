@@ -11,7 +11,7 @@ A feature counts only when the daemon actually uses it. Passing unit tests on an
 | 0 Foundations and spikes | Done | Workspace, lint and supply-chain gates, spike results in `adr/` and `benchmarks/` | |
 | 1 Engine, LAN, CLI | Partial | `send`, `get`, `recv`, `verify`, `history`, `doctor`; files, folders and several paths | A 1 GiB transfer between two physical machines on a LAN with no internet |
 | 2 Reliable transfer and speed gate | Partial | Verified streaming, no-overwrite publish, drift detection, pause, resume, cancel, free-space check, benchmark harness | Gate G1 is only provisionally passed on loopback ([ADR 0005](adr/0005-gate-g1-data-plane.md)): real hardware and the small-file target are open. Resume state is not persisted (see below). Fuzz and concurrency suites |
-| 3 Wide area and relay | Partial | LAN-only, hybrid and forced-relay daemon modes, relay deployment files | Proof between two different networks, including relay-to-direct upgrade; netlab scenarios that run a real workload |
+| 3 Wide area and relay | Partial | LAN-only, hybrid and forced-relay daemon modes, relay deployment files | A direct connection between two different networks and the relay-to-direct upgrade (only relayed transfers have been seen); netlab scenarios that run a real workload |
 | 4 Identity, offers, notifications | Partial | Pairing with words confirmed on both sides, contacts and trust, offers that survive restarts, offline outbox, `recv` prompts and `--auto` with quarantine, daemon install | Desktop notifications are not wired to offers; Windows notifications report unavailable; macOS helper; service install is untested on macOS and Windows |
 | 5 TUI and npm release | Not started | | Everything |
 | 6 Waiting Room games | Not started | | |
@@ -26,19 +26,28 @@ A feature counts only when the daemon actually uses it. Passing unit tests on an
 |---|---|---|
 | `cargo clippy --workspace --all-targets -D warnings`, and `cargo clippy -p arcd` | Linux (GitHub Codespace) | Clean |
 | `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu` | Cross-compiled on Linux | Clean |
-| `cargo nextest run --workspace` | Linux | 152 of 152 pass |
+| `cargo nextest run --workspace` | Linux | 154 of 154 pass |
 | `cargo deny check` | Linux | Pass |
 | biome, `tsc`, knip, vitest | Windows | Clean; 40 of 40 tests pass |
-| `scripts/e2e-two-daemons.mjs`: two real daemons driven through the CLI | Linux, one machine, LAN-only mode | 21 of 21 pass, with 256 MiB and with 1 GiB large files |
-| Release build of `arcd` | Linux gnu and Windows gnu | Both build |
+| `scripts/e2e-two-daemons.mjs`: two real daemons driven through the CLI | Linux, one machine, LAN-only mode | 21 of 21 pass |
+| The same script with a release `x86_64-pc-windows-gnu` daemon | Native Windows 11, one machine, LAN-only mode | 21 of 21 pass (run before the two fixes below) |
+| Windows daemon with spaces in its data and file paths; `daemon install --dry-run` | Native Windows 11, hybrid mode | Pass |
+| 50 MiB file, Codespace to WSL | Two networks, through a public relay | Received file matches (SHA-256); about 120 KB/s, with the relay reporting that it was throttling |
+| 5 MiB file and a nested folder, native Windows to Codespace | Two networks, through a public relay | Received files match (SHA-256); the 5 MiB file took 42 s |
 
-The end-to-end script covers single files, folders, several paths, name collisions, tamper detection, pairing, offers (accept, cancel, restart, offline delivery), pause and resume, cancel, recovery after `kill -9` of a receiver holding a paused partial download, and shutdown without leftover processes or sockets.
+Testing between machines found two bugs, both fixed:
+
+- Downloads allowed only one second to connect, so transfers between Windows and the Codespace failed in both directions. Confirmed fixed with the Codespace as receiver.
+- Empty `.arc-tmp` folders stayed in the destination. Covered by the end-to-end script on Linux.
 
 **Not tested yet:**
 
-- Any transfer between two machines or across the internet.
-- Running anything on native Windows. The Windows code is compiled and linted only; Rust tests have never executed there.
+- A Windows or WSL machine receiving over the internet with the fixed build.
+- A direct (hole-punched) connection between two networks; pairing and offers across the internet.
+- Rust unit and integration tests on native Windows; they are only linted there.
+- The Windows Credential Manager key store (test runs used the development keyfile) and a real service install.
 - The MSVC build that would actually ship, and anything on macOS or ARM.
+- A LAN transfer between two physical machines.
 - That a resumed download re-fetches no verified data (the test checks the final hash only).
 
 ## Known limitations
@@ -52,7 +61,9 @@ The end-to-end script covers single files, folders, several paths, name collisio
 | Sending | There is no way to override the refusal to share `/` or the home folder |
 | CLI | `--approve` is rejected until it is implemented |
 | Windows | Toast notifications report unavailable; the scheduled-task service install has not run on Windows |
-| Performance | Two daemons take 9 to 16 s to start for the first time in the end-to-end run, against about 4 s for a restart; the cause is not yet known |
+| Progress | A running `arc get` prints nothing until it finishes, so a slow relayed download looks stuck |
+| Interrupting | Killing the `arc get` process leaves the download running in the daemon; use `arc cancel` |
+| Performance | The first daemon start takes several seconds (about 7 s on the Codespace) while the encrypted development keyfile is created; restarts are faster |
 
 ## Built but not wired in
 
@@ -66,7 +77,7 @@ Kept because the roadmap needs them. Either connect them or delete them when the
 
 ## What comes next
 
-1. **Finish verification:** the internet and native Windows runs listed above.
+1. **Finish verification:** the items under "Not tested yet".
 2. **CI/CD** (needs the branch pushed):
    - Fail when `cargo test` changes `generated/ipc.ts`.
    - Run the two-daemon script; lint the shipped build (`cargo clippy -p arcd`).
