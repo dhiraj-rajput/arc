@@ -68,6 +68,39 @@ async fn retry_outbox_item(ctx: &Arc<DaemonContext>, item: &OutboxItem, now_unix
         .mark_outbox_retry_failed(&ctx.store, &offer_id, now_unix);
 }
 
+/// Tells clients, and the desktop, when a pairing this daemon hosts reaches a new stage.
+async fn announce_hosted_pairing(ctx: &Arc<DaemonContext>) {
+    let status = ctx.identity.pairing_status();
+    let stage = format!(
+        "{}:{}",
+        status.status,
+        status.session_id.as_deref().unwrap_or("")
+    );
+    if !ctx.note_pair_stage(&stage) {
+        return;
+    }
+    let peer = status.peer_handle.clone();
+    let awaiting_sas = status.status == "awaiting_sas";
+    ctx.engine
+        .events()
+        .emit_pair_changed(arc_ipc::PairChangedEvent {
+            role: "host".to_owned(),
+            status: status.status,
+            session_id: status.session_id,
+            peer_handle: status.peer_handle,
+            peer_fingerprint: status.peer_fingerprint,
+            sas_words: status.sas_words,
+        });
+    if awaiting_sas {
+        let who = peer.as_deref().unwrap_or("a device");
+        let summary = format!("{who} wants to pair. Run `arc pair` and check the security words.");
+        let _ = ctx
+            .notifier
+            .dispatch(&arc_notify::NotificationPayload::security_alert(&summary))
+            .await;
+    }
+}
+
 pub(super) fn spawn_outbox_pump(
     ctx: &Arc<DaemonContext>,
     shutdown_notify: &Arc<Notify>,
@@ -85,6 +118,7 @@ pub(super) fn spawn_outbox_pump(
             tokio::select! {
                 _ = interval.tick() => {
                     outbox_ctx.engine.sweep_expired();
+                    announce_hosted_pairing(&outbox_ctx).await;
                     let now_unix = SystemClock.now_unix();
                     let due = outbox_ctx.identity.due_outbox_items(now_unix);
                     for item in due {

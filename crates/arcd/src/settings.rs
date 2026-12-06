@@ -51,16 +51,24 @@ fn merge(
     file: FileSettings,
     env_get: &impl Fn(&str) -> Option<String>,
 ) -> DaemonConfig {
-    let env = |key: &str| env_get(key).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    let env = |key: &str| {
+        env_get(key)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
 
     if config.relay_urls.is_empty() {
         let from_env = env("ARC_RELAY_URL").map(|raw| split_urls(&raw));
-        config.relay_urls = from_env
-            .filter(|urls| !urls.is_empty())
-            .unwrap_or_else(|| file.relay_urls.iter().filter_map(|u| clean_url(u)).collect());
+        config.relay_urls = from_env.filter(|urls| !urls.is_empty()).unwrap_or_else(|| {
+            file.relay_urls
+                .iter()
+                .filter_map(|u| clean_url(u))
+                .collect()
+        });
     }
     if config.relay_token.is_none() {
-        config.relay_token = env("ARC_RELAY_TOKEN").or(file.relay_token.filter(|t| !t.trim().is_empty()));
+        config.relay_token =
+            env("ARC_RELAY_TOKEN").or(file.relay_token.filter(|t| !t.trim().is_empty()));
     }
     // Only an explicit "off" changes the default; the command-line flag already did if given.
     if config.public_relay_fallback {
@@ -118,7 +126,11 @@ mod tests {
 
     #[test]
     fn defaults_keep_public_relays_and_nothing_else() {
-        let cfg = merge(DaemonConfig::default(), FileSettings::default(), &env_of(&[]));
+        let cfg = merge(
+            DaemonConfig::default(),
+            FileSettings::default(),
+            &env_of(&[]),
+        );
         assert_eq!(cfg.relay_urls.len(), 0);
         assert!(cfg.public_relay_fallback);
         assert_eq!(cfg.port, None);
@@ -135,7 +147,10 @@ mod tests {
         ]);
         let cfg = merge(DaemonConfig::default(), f(), &env);
         assert_eq!(cfg.relay_urls, ["https://a.example", "https://b.example"]);
-        assert_eq!((cfg.port, cfg.relay_token.as_deref()), (Some(2222), Some("tok")));
+        assert_eq!(
+            (cfg.port, cfg.relay_token.as_deref()),
+            (Some(2222), Some("tok"))
+        );
 
         let from_file = merge(DaemonConfig::default(), f(), &env_of(&[]));
         assert_eq!(from_file.relay_urls, ["https://file.example"]);

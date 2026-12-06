@@ -104,6 +104,7 @@ where
             let transfer_id = encode_hex(&id);
             let mut tracked = TrackedTransfer::new(transfer_id, share.total_bytes, now);
             tracked.state = TransferLifecycle::Queued;
+            tracked.outbound = true;
             if let Some((src_path, fp)) = single_source {
                 tracked.source_path = Some(src_path);
                 tracked.source_fingerprint = Some(fp);
@@ -155,6 +156,7 @@ where
             .or_insert_with(|| {
                 let mut tracked = TrackedTransfer::new(transfer_id, summary.total_bytes, now);
                 tracked.state = TransferLifecycle::Queued;
+                tracked.outbound = true;
                 tracked
             });
         true
@@ -203,6 +205,7 @@ where
             let mut guard = self.lock_state();
             let mut tracked = TrackedTransfer::new(transfer_id.clone(), share.total_bytes, now);
             tracked.state = TransferLifecycle::Queued;
+            tracked.outbound = true;
             tracked.file_count = share.file_count;
             if let Some((src_path, fp)) = single_source {
                 tracked.source_path = Some(src_path);

@@ -406,7 +406,9 @@ fn check_direct_path(settings: &DoctorSettings<'_>) -> ProbeCheck {
     let (status, lead) = match v6 {
         Some(ip) => (
             ProbeStatus::Ok,
-            format!("global IPv6 {ip}: a peer that also has IPv6 connects directly with no router setup; "),
+            format!(
+                "global IPv6 {ip}: a peer that also has IPv6 connects directly with no router setup; "
+            ),
         ),
         None => (
             ProbeStatus::Ok,

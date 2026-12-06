@@ -84,11 +84,9 @@ fn arcd_cli_force_relay_and_relay_url_parsing_and_conflicts() {
         "non-http(s) relay URL must fail"
     );
 
-    let CliAction::Run(opts) = parse_args([
-        "--port=7842".to_owned(),
-        "--no-public-relays".to_owned(),
-    ])
-    .unwrap() else {
+    let CliAction::Run(opts) =
+        parse_args(["--port=7842".to_owned(), "--no-public-relays".to_owned()]).unwrap()
+    else {
         panic!("expected Run");
     };
     assert_eq!(opts.port, Some(7842));

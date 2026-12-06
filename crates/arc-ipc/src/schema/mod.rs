@@ -11,11 +11,13 @@ use crate::error::IpcError;
 mod daemon;
 mod envelope;
 mod identity;
+mod phase5;
 mod transfer;
 
 pub use daemon::*;
 pub use envelope::*;
 pub use identity::*;
+pub use phase5::*;
 pub use transfer::*;
 
 /// Exports all `arc-ipc` TypeScript bindings into `target_file` atomically via a temporary directory.
@@ -118,6 +120,18 @@ fn export_all_types(cfg: &Config) -> Result<(), IpcError> {
     export_one!(DaemonServiceResult);
     export_one!(EventsReplayParams);
     export_one!(EventsReplayResult);
+    export_one!(TransferListItem);
+    export_one!(TransfersListResult);
+    export_one!(OfferManifestParams);
+    export_one!(OfferManifestResult);
+    export_one!(ConfigGetParams);
+    export_one!(ConfigGetResult);
+    export_one!(ConfigSetParams);
+    export_one!(ConfigSetResult);
+    export_one!(ContactsPresenceParams);
+    export_one!(ContactPresence);
+    export_one!(ContactsPresenceResult);
+    export_one!(PairChangedEvent);
     Ok(())
 }
 
@@ -153,5 +167,17 @@ mod tests {
         assert!(text.contains("export type OffersListResult ="));
         assert!(text.contains("export type DaemonServiceResult ="));
         assert!(text.contains("export type EventsReplayResult ="));
+        assert!(text.contains("export type TransferListItem ="));
+        assert!(text.contains("export type TransfersListResult ="));
+        assert!(text.contains("export type OfferManifestParams ="));
+        assert!(text.contains("export type OfferManifestResult ="));
+        assert!(text.contains("export type ConfigGetParams ="));
+        assert!(text.contains("export type ConfigGetResult ="));
+        assert!(text.contains("export type ConfigSetParams ="));
+        assert!(text.contains("export type ConfigSetResult ="));
+        assert!(text.contains("export type ContactsPresenceParams ="));
+        assert!(text.contains("export type ContactPresence ="));
+        assert!(text.contains("export type ContactsPresenceResult ="));
+        assert!(text.contains("export type PairChangedEvent ="));
     }
 }

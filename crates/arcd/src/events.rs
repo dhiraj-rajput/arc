@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use arc_core::{CoreEvent, EndpointId, EventSink, RateEstimator, encode_hex};
 use arc_ipc::{
-    JSONRPC_VERSION, JsonRpcNotification, OfferChangedEvent, OfferItem, RouteChangedEvent,
-    TransferDoneEvent, TransferProgressEvent,
+    ContactPresence, JSONRPC_VERSION, JsonRpcNotification, OfferChangedEvent, OfferItem,
+    PairChangedEvent, RouteChangedEvent, TransferDoneEvent, TransferProgressEvent,
 };
 use arc_safety::sanitize_json_text;
 use arc_transport_iroh::{IrohTransport, RouteTransition};
@@ -226,6 +226,26 @@ impl DaemonEventSink {
     /// Emits a sanitized `"offer.received"` event for pending inbound offers (§6.6).
     pub fn emit_offer_received(&self, item: OfferItem) {
         self.send_notification("offer.received", item);
+    }
+
+    /// Peer a tracked transfer talks to, when known.
+    #[must_use]
+    pub fn transfer_peer(&self, transfer_id: &str) -> Option<EndpointId> {
+        self.telemetry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(transfer_id)
+            .and_then(|state| state.peer_id)
+    }
+
+    /// Announces a change in whether a paired contact is reachable (`"contact.presence"`).
+    pub fn emit_contact_presence(&self, presence: ContactPresence) {
+        self.send_notification("contact.presence", presence);
+    }
+
+    /// Announces a new stage of a pairing (`"pair.changed"`).
+    pub fn emit_pair_changed(&self, event: PairChangedEvent) {
+        self.send_notification("pair.changed", event);
     }
 
     /// Replays retained notification envelopes with `seq > since_seq` (`I06` resume cursor).

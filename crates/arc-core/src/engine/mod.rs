@@ -156,6 +156,17 @@ where
             .map(TrackedTransfer::snapshot)
     }
 
+    /// Returns a snapshot of every tracked transfer, each with `true` when this node serves it.
+    #[must_use]
+    pub fn transfer_snapshots(&self) -> Vec<(TransferSnapshot, bool)> {
+        let guard = self.lock_state();
+        guard
+            .transfers
+            .values()
+            .map(|t| (t.snapshot(), t.outbound))
+            .collect()
+    }
+
     /// Sweeps expired offers and emits `OfferStateChanged` events for each.
     pub fn sweep_expired(&self) -> Vec<OfferId> {
         let now = self.clock.now_unix();

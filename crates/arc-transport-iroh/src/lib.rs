@@ -53,8 +53,8 @@ pub use crate::config::{
     SEND_WND_64_MIB, STREAM_RWND_32_MIB,
 };
 use crate::helpers::{
-    apply_custom_relays, apply_fixed_port, attach_mdns_lookup, build_quic_transport_config, download_pool_options,
-    log_platform_datapath,
+    apply_custom_relays, apply_fixed_port, attach_mdns_lookup, build_quic_transport_config,
+    download_pool_options, log_platform_datapath,
 };
 
 #[derive(Debug)]

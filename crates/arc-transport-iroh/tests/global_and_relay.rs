@@ -307,7 +307,12 @@ async fn a_fixed_port_is_bound_and_reported_by_doctor() {
     let mut cfg = IrohConfig::hybrid(tmp.path().join("fixed")).with_port(Some(port));
     cfg.mdns = MdnsMode::Off;
     let t = IrohTransport::bind(cfg).await.unwrap();
-    let ports: Vec<u16> = t.endpoint().bound_sockets().iter().map(std::net::SocketAddr::port).collect();
+    let ports: Vec<u16> = t
+        .endpoint()
+        .bound_sockets()
+        .iter()
+        .map(std::net::SocketAddr::port)
+        .collect();
     assert!(ports.contains(&port), "bound {ports:?}, wanted {port}");
 
     let checks = t.doctor_probe().await.unwrap();
@@ -339,8 +344,19 @@ async fn public_relays_are_an_opt_in_fallback_and_the_token_stays_secret() {
     let t = IrohTransport::bind(both).await.unwrap();
     let checks = t.doctor_probe().await.unwrap();
     let relay = checks.iter().find(|c| c.name == "relay").unwrap();
-    assert!(relay.detail.contains("access_token=set"), "{}", relay.detail);
-    assert!(relay.detail.contains("public_fallback=on"), "{}", relay.detail);
-    assert!(!relay.detail.contains("secret"), "token must never be printed");
+    assert!(
+        relay.detail.contains("access_token=set"),
+        "{}",
+        relay.detail
+    );
+    assert!(
+        relay.detail.contains("public_fallback=on"),
+        "{}",
+        relay.detail
+    );
+    assert!(
+        !relay.detail.contains("secret"),
+        "token must never be printed"
+    );
     t.shutdown().await.unwrap();
 }

@@ -9,8 +9,8 @@ mod inbound;
 mod pumps;
 pub mod rpc;
 mod server;
-mod settings;
 pub mod service;
+mod settings;
 mod startup;
 
 use std::time::Duration;

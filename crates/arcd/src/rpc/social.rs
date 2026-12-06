@@ -1,6 +1,8 @@
 //! Identity, pairing, contacts and offers RPC handlers.
 
 use super::core_error_response;
+use arc_ipc::PairChangedEvent;
+
 use super::{
     Arc, Clock, ContactRevokeParams, ContactTrustParams, DaemonContext, GetResult, JsonRpcId,
     NotificationAction, OfferRespondParams, OffersListResult, PairConfirmParams, PairJoinParams,
@@ -86,7 +88,17 @@ pub(super) async fn handle_pair_join(
         .join_pairing(&ctx.transport, &ctx.store, parsed, now)
         .await
     {
-        Ok(res) => ok_response(id, res),
+        Ok(res) => {
+            ctx.engine.events().emit_pair_changed(PairChangedEvent {
+                role: "joiner".to_owned(),
+                status: res.status.clone(),
+                session_id: Some(res.session_id.clone()),
+                peer_handle: Some(res.peer_handle.clone()),
+                peer_fingerprint: Some(res.peer_fingerprint.clone()),
+                sas_words: res.sas_words.clone(),
+            });
+            ok_response(id, res)
+        }
         Err(err) => err_response(Some(id), RPC_INTERNAL_ERROR, &err.to_string()),
     }
 }
@@ -107,12 +119,23 @@ pub(super) async fn handle_pair_confirm(
         }
     };
     let now = SystemClock.now_unix();
+    let session_id = parsed.session_id.clone();
     match ctx
         .identity
         .confirm_pairing(&ctx.transport, &ctx.store, parsed, now)
         .await
     {
-        Ok(res) => ok_response(id, res),
+        Ok(res) => {
+            ctx.engine.events().emit_pair_changed(PairChangedEvent {
+                role: "joiner".to_owned(),
+                status: if res.saved { "paired" } else { "aborted" }.to_owned(),
+                session_id: Some(session_id),
+                peer_handle: res.peer_handle.clone(),
+                peer_fingerprint: None,
+                sas_words: Vec::new(),
+            });
+            ok_response(id, res)
+        }
         Err(err) => err_response(Some(id), RPC_INTERNAL_ERROR, &err.to_string()),
     }
 }

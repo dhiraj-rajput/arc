@@ -57,7 +57,10 @@ pub(crate) fn apply_fixed_port(
     let bad = |e: &dyn std::fmt::Display| TransportError::Endpoint(format!("invalid port: {e}"));
     builder
         .clear_ip_transports()
-        .bind_addr(std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)))
+        .bind_addr(std::net::SocketAddr::from((
+            std::net::Ipv4Addr::UNSPECIFIED,
+            port,
+        )))
         .map_err(|e| bad(&e))?
         .bind_addr_with_opts(
             std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)),
