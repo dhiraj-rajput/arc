@@ -99,7 +99,7 @@ const offer = {
 const transfer = {
   transferId: "feedfacefeedface",
   state: "transferring",
-  direction: "receive",
+  direction: "in",
   peer: "Maya",
   route: "relay",
   bytesTransferred: 512 * 1024,
@@ -217,7 +217,7 @@ describe("terminal interface", () => {
         entries: [
           {
             transferId: "t1",
-            direction: "receive",
+            direction: "get",
             peerOrTicket: "Maya",
             rootHash: "00",
             files: 1,

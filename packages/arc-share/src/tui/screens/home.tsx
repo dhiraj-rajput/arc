@@ -49,7 +49,7 @@ export function HomeScreen({ snapshot }: ScreenProps) {
         ) : (
           transfers.slice(0, SHOWN).map((transfer) => (
             <Text key={transfer.transferId}>
-              {transfer.direction === "send" ? "↑" : "↓"}{" "}
+              {transfer.direction === "out" ? "↑" : "↓"}{" "}
               <Bar
                 fraction={percent(transfer.bytesTransferred, transfer.totalBytes) / 100}
                 width={12}

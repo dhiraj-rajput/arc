@@ -8,6 +8,10 @@ import { clean, Empty, Row } from "../widgets.js";
 
 const LIMIT = 100;
 
+/** A ticket download is recorded under a long hash; show only its start. */
+const shortName = (name: string): string =>
+  /^[0-9a-f]{32,}$/i.test(name) ? `${name.slice(0, 12)}…` : name;
+
 export function HistoryScreen({ conn, active, say }: ScreenProps) {
   const [entries, setEntries] = useState<HistoryEntry[] | undefined>();
   const selected = useSelection(entries?.length ?? 0, active);
@@ -49,7 +53,7 @@ export function HistoryScreen({ conn, active, say }: ScreenProps) {
             <Text color={entry.status === "completed" ? "green" : "red"}>
               {entry.status === "completed" ? "✓" : "✗"}
             </Text>{" "}
-            {entry.direction === "send" ? "↑" : "↓"} {clean(entry.peerOrTicket).slice(0, 40)}{" "}
+            {entry.direction === "send" ? "↑" : "↓"} {shortName(clean(entry.peerOrTicket))}{" "}
             <Text dimColor>
               {entry.files} {entry.files === 1 ? "file" : "files"} · {formatBytes(entry.totalBytes)}{" "}
               · {timeAgo(entry.completedAtUnix, now)}

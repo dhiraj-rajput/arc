@@ -56,16 +56,18 @@ export function TransfersScreen({ snapshot, conn, active, say, refresh }: Screen
         const details = [
           transfer.route ? clean(transfer.route) : undefined,
           transfer.throughputBps > 0 ? `${formatBytes(transfer.throughputBps)}/s` : undefined,
-          transfer.stalled
-            ? "stalled"
-            : transfer.etaSecs === undefined
-              ? undefined
-              : `eta ${formatEta(transfer.etaSecs)}`,
+          transfer.state === "queued"
+            ? "waiting for the other side"
+            : transfer.stalled
+              ? "stalled"
+              : transfer.etaSecs === undefined
+                ? undefined
+                : `eta ${formatEta(transfer.etaSecs)}`,
         ].filter((part): part is string => part !== undefined);
         return (
           <Box key={transfer.transferId} flexDirection="column" marginBottom={1}>
             <Row selected={index === selected}>
-              {transfer.direction === "send" ? "↑ sending" : "↓ receiving"}{" "}
+              {transfer.direction === "out" ? "↑ sending" : "↓ receiving"}{" "}
               {clean(transfer.peer, "peer")} <Text dimColor>[{clean(transfer.state)}]</Text>
             </Row>
             <Text>
