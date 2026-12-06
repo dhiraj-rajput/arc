@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -15,6 +14,7 @@ import {
   type JsonRpcResponse,
   type JsonValue,
 } from "./ipc-types.js";
+import { type SpawnedDaemon, spawnDaemonProcess } from "./spawn-daemon.js";
 
 export const MAX_IPC_LINE_BYTES = 1_048_576;
 
@@ -224,19 +224,15 @@ export class IpcClient {
 
       const binPath = options.daemonBin ?? resolveDaemonBinary(env);
       const daemonArgs = options.daemonArgs ?? [];
+      let spawned: SpawnedDaemon | undefined;
       if (options.spawnDaemon) {
         options.spawnDaemon(binPath, daemonArgs, env);
       } else {
-        const child = spawn(binPath, daemonArgs, {
-          detached: true,
-          stdio: "ignore",
-          windowsHide: true,
-          env,
-        });
-        child.unref();
+        spawned = spawnDaemonProcess(binPath, daemonArgs, env);
       }
 
-      const timeoutMs = options.spawnTimeoutMs ?? 5_000;
+      // The first start creates the device identity, which is deliberately slow.
+      const timeoutMs = options.spawnTimeoutMs ?? 30_000;
       const deadline = Date.now() + timeoutMs;
       let delayMs = 25;
       let lastError: unknown = err;
@@ -248,6 +244,10 @@ export class IpcClient {
           return await IpcClient.connect({ ...options, endpoint });
         } catch (retryErr) {
           lastError = retryErr;
+        }
+        const failure = spawned?.failure();
+        if (failure) {
+          throw new IpcError("CONNECTION_FAILED", failure);
         }
       }
 

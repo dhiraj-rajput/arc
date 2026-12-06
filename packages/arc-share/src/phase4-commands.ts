@@ -1,3 +1,5 @@
+import path from "node:path";
+import { isDaemonNotRunning, stopDaemon } from "./daemon-control.js";
 import { sanitizeTerminalText } from "./escape.js";
 import type {
   ContactRevokeParams,
@@ -18,7 +20,7 @@ import type {
   PairStartResult,
   WhoamiResult,
 } from "./ipc-types.js";
-import { type IpcConnectionLike, UsageError } from "./runtime.js";
+import { type IpcConnectionLike, NO_TIMEOUT, UsageError } from "./runtime.js";
 import { checkForUpdate, defaultRunInstaller, type RunInstallerFn } from "./update.js";
 
 interface StreamTarget {
@@ -33,6 +35,41 @@ interface CommandContext {
   jsonFlag: boolean;
   client: IpcConnectionLike;
   writeNdjson: (stream: StreamTarget, payload: Record<string, unknown>) => void;
+}
+
+const BYTE_UNITS: Record<string, number> = {
+  "": 1,
+  k: 1_000,
+  m: 1_000_000,
+  g: 1_000_000_000,
+  t: 1_000_000_000_000,
+  ki: 1024,
+  mi: 1024 ** 2,
+  gi: 1024 ** 3,
+  ti: 1024 ** 4,
+};
+
+function parseByteSize(text: string): number | undefined {
+  const match = /^(\d+)\s*([kmgt]i?)?b?$/i.exec(text.trim());
+  if (!match) {
+    return undefined;
+  }
+  const bytes = Number(match[1]) * (BYTE_UNITS[(match[2] ?? "").toLowerCase()] ?? Number.NaN);
+  return Number.isSafeInteger(bytes) ? bytes : undefined;
+}
+
+async function currentTrustMode(
+  ctx: CommandContext,
+  target: string,
+): Promise<ContactTrustParams["mode"]> {
+  const res = await ctx.client.call<ContactsListResult>("contacts.list");
+  const wanted = target.replace(/^@/, "").toLowerCase();
+  const contact = res.contacts?.find(
+    (c) =>
+      c.handle.replace(/^@/, "").toLowerCase() === wanted ||
+      c.fingerprint.toLowerCase().startsWith(wanted),
+  );
+  return (contact?.trustMode as ContactTrustParams["mode"] | undefined) ?? "ask";
 }
 
 export async function runWhoamiCommand(ctx: CommandContext): Promise<number> {
@@ -103,14 +140,14 @@ export async function runPairCommand(
     throw new UsageError("pair <code> requires --peer <endpoint-id>.");
   }
   const peerAddr = typeof values["peer-addr"] === "string" ? values["peer-addr"].trim() : undefined;
-  const autoConfirmSas = Boolean(values.yes) || ctx.jsonFlag;
+  // Only an explicit --yes skips comparing the security words.
+  const autoConfirmSas = Boolean(values.yes);
 
-  const res = await ctx.client.call<PairJoinResult, PairJoinParams>("pair.join", {
-    code: arg1,
-    peerEndpointId,
-    ...(peerAddr ? { peerAddr } : {}),
-    autoConfirmSas,
-  });
+  const res = await ctx.client.call<PairJoinResult, PairJoinParams>(
+    "pair.join",
+    { code: arg1, peerEndpointId, ...(peerAddr ? { peerAddr } : {}), autoConfirmSas },
+    NO_TIMEOUT,
+  );
 
   if (ctx.jsonFlag) {
     ctx.writeNdjson(ctx.stdout, { type: "result", command: "pair", ok: true, ...res });
@@ -160,23 +197,30 @@ export async function runContactsCommand(
     if (!target) {
       throw new UsageError(`contacts ${action} requires a <target> handle or fingerprint.`);
     }
-    const mode =
-      action === "block" || values.block ? "block" : values["auto-accept"] ? "auto-accept" : "ask";
+    let mode: ContactTrustParams["mode"] | undefined;
+    if (action === "block" || values.block) {
+      mode = "block";
+    } else if (values["auto-accept"]) {
+      mode = "auto-accept";
+    } else if (values.ask) {
+      mode = "ask";
+    }
+    // Changing limits alone must not silently reset the trust mode.
+    mode ??= await currentTrustMode(ctx, target);
 
     let maxBytes: number | undefined;
     if (typeof values["max-bytes"] === "string") {
-      const parsed = Number.parseInt(values["max-bytes"].trim(), 10);
-      if (!Number.isSafeInteger(parsed) || parsed < 0) {
-        throw new UsageError("--max-bytes must be a non-negative integer.");
+      maxBytes = parseByteSize(values["max-bytes"]);
+      if (maxBytes === undefined) {
+        throw new UsageError("--max-bytes must be a size such as 500000, 200MB or 10GiB.");
       }
-      maxBytes = parsed;
     }
 
     const params: ContactTrustParams = {
       target,
       mode,
       ...(maxBytes !== undefined ? { maxBytes } : {}),
-      ...(typeof values.out === "string" ? { destDir: values.out } : {}),
+      ...(typeof values.out === "string" ? { destDir: path.resolve(values.out) } : {}),
       ...(values["fully-trusted"] ? { fullyTrusted: true } : {}),
     };
     const updated = await ctx.client.call<ContactSummary, ContactTrustParams>(
@@ -205,6 +249,9 @@ export async function runContactsCommand(
       throw new UsageError(`contacts ${action} requires a <target> handle or fingerprint.`);
     }
     const devicePub = typeof values.device === "string" ? values.device.trim() : undefined;
+    if (action === "revoke-device" && !devicePub) {
+      throw new UsageError("contacts revoke-device requires --device <id>.");
+    }
     const res = await ctx.client.call<ContactRevokeResult, ContactRevokeParams>("contacts.revoke", {
       target,
       ...(devicePub ? { devicePub } : {}),
@@ -256,11 +303,12 @@ export async function runOffersCommand(
     if (!offerId) {
       throw new UsageError("offers accept requires an <offer-id>.");
     }
-    const outDir = typeof values.out === "string" ? values.out : undefined;
-    const res = await ctx.client.call<GetResult, OfferRespondParams>("offers.accept", {
-      offerId,
-      ...(outDir ? { outDir } : {}),
-    });
+    const outDir = typeof values.out === "string" ? path.resolve(values.out) : undefined;
+    const res = await ctx.client.call<GetResult, OfferRespondParams>(
+      "offers.accept",
+      { offerId, ...(outDir ? { outDir } : {}) },
+      NO_TIMEOUT,
+    );
     if (ctx.jsonFlag) {
       ctx.writeNdjson(ctx.stdout, {
         type: "result",
@@ -311,7 +359,9 @@ export async function runDaemonServiceCommand(
 ): Promise<number> {
   const method = action === "install" ? "daemon.install" : "daemon.uninstall";
   const params: DaemonServiceParams = {
-    ...(typeof values["config-root"] === "string" ? { configRoot: values["config-root"] } : {}),
+    ...(typeof values["config-root"] === "string"
+      ? { configRoot: path.resolve(values["config-root"]) }
+      : {}),
     ...(values["dry-run"] ? { dryRun: true } : {}),
   };
   const res = await ctx.client.call<DaemonServiceResult, DaemonServiceParams>(method, params);
@@ -381,14 +431,16 @@ export async function runUpdateSubcommand(options: {
         env: options.env,
       });
       try {
-        await client.handshake(options.version);
-        await client.call("shutdown", {});
+        await stopDaemon(client, options.version);
         drainedDaemon = true;
       } finally {
         client.close();
       }
-    } catch {
-      // Daemon not running; safe to proceed cleanly.
+    } catch (err) {
+      // Replacing the binary under a live daemon would fail, so only "not running" is safe.
+      if (!isDaemonNotRunning(err)) {
+        throw err;
+      }
     }
 
     const runner = options.runInstaller ?? defaultRunInstaller;

@@ -1,3 +1,4 @@
+import path from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { EXIT_CODES, type IpcConnectionLike, runCli, shouldUseColor } from "../src/cli.js";
@@ -253,7 +254,8 @@ describe("I08, I09: CLI piped stdout, NO_COLOR, NDJSON, and exit codes", () => {
         createFakeIpc({
           call: async (method, params) => {
             expect(method).toBe("verify");
-            expect(params).toEqual({ path: "./good.bin" });
+            // Relative paths are resolved before they reach the daemon.
+            expect(params).toEqual({ path: path.resolve("./good.bin") });
             return {
               path: "./good.bin",
               ok: true,
@@ -804,7 +806,7 @@ describe("Phase 3: --force-relay, --relay-url, doctor --peer, and route.changed 
       target: "@bob-1234",
       mode: "auto-accept",
       maxBytes: 1024,
-      destDir: "/tmp/rx",
+      destDir: path.resolve("/tmp/rx"),
       fullyTrusted: true,
     });
 

@@ -1,7 +1,9 @@
 import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { resolveDaemonBinary } from "./binary.js";
+import { isDaemonNotRunning, stopDaemon } from "./daemon-control.js";
 import { sanitizeTerminalText } from "./escape.js";
 import { formatHelpText } from "./help.js";
 import {
@@ -49,6 +51,7 @@ import {
   EXIT_CODES,
   type ExitCode,
   type IpcConnectionLike,
+  NO_TIMEOUT,
   readPackageVersion,
   shouldUseColor,
 } from "./runtime.js";
@@ -473,7 +476,10 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
             );
           }
           return EXIT_CODES.OK;
-        } catch {
+        } catch (err) {
+          if (!isDaemonNotRunning(err)) {
+            throw err;
+          }
           if (jsonFlag) {
             writeNdjson(stdout, {
               type: "status",
@@ -522,8 +528,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
       try {
         const client = await probeIpc({ endpoint, env });
         activeClient = client;
-        await client.handshake(version);
-        await client.call("shutdown");
+        await stopDaemon(client, version);
         client.close();
         activeClient = undefined;
         if (jsonFlag) {
@@ -532,7 +537,10 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
           stdout.write("arcd stopped\n");
         }
         return EXIT_CODES.OK;
-      } catch {
+      } catch (err) {
+        if (!isDaemonNotRunning(err)) {
+          throw err;
+        }
         if (jsonFlag) {
           writeNdjson(stdout, {
             type: "daemon",
@@ -549,8 +557,8 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
     }
 
     if (command === "send") {
-      const targetPath = positionals[1];
-      if (!targetPath) {
+      const targets = positionals.slice(1);
+      if (targets.length === 0) {
         const msg = "send requires a <path> argument.";
         if (jsonFlag) {
           writeNdjson(stdout, {
@@ -567,7 +575,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
       }
 
       const params: SendParams = {
-        paths: [targetPath],
+        paths: targets.map((target) => path.resolve(target)),
         ...(typeof values.to === "string" ? { to: values.to } : {}),
         ...(typeof values.note === "string" ? { note: values.note } : {}),
         ...(values.approve ? { approve: true } : {}),
@@ -585,7 +593,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
       const detach = attachNotificationPrinter(client, stdout, "send", jsonFlag);
       try {
         await client.handshake(version);
-        const result = await client.call<SendResult, SendParams>("send", params);
+        const result = await client.call<SendResult, SendParams>("send", params, NO_TIMEOUT);
         if (jsonFlag) {
           writeNdjson(stdout, { type: "result", command: "send", ok: true, ...result });
         } else {
@@ -625,7 +633,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
 
       const params: GetParams = {
         ticket,
-        ...(typeof values.out === "string" ? { outDir: values.out } : {}),
+        ...(typeof values.out === "string" ? { outDir: path.resolve(values.out) } : {}),
         ...(lanOnlyFlag ? { lanOnly: true } : {}),
         ...(forceRelayFlag ? { forceRelay: true } : {}),
         ...(relayUrlFlag ? { relayUrl: relayUrlFlag } : {}),
@@ -640,7 +648,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
       const detach = attachNotificationPrinter(client, stdout, "get", jsonFlag);
       try {
         await client.handshake(version);
-        const result = await client.call<GetResult, GetParams>("get", params);
+        const result = await client.call<GetResult, GetParams>("get", params, NO_TIMEOUT);
         if (jsonFlag) {
           writeNdjson(stdout, { type: "result", command: "get", ok: true, ...result });
         } else {
@@ -658,16 +666,20 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
 
     if (command === "recv") {
       const params: RecvParams = {
-        ...(typeof values.out === "string" ? { outDir: values.out } : {}),
+        ...(typeof values.out === "string" ? { outDir: path.resolve(values.out) } : {}),
         ...(values.auto ? { auto: true } : {}),
       };
 
-      const client = await connectIpc({ endpoint, env });
+      const client = await connectIpc({
+        endpoint,
+        env,
+        ...(daemonArgs.length > 0 ? { daemonArgs } : {}),
+      });
       activeClient = client;
       const detach = attachNotificationPrinter(client, stdout, "recv", jsonFlag);
       try {
         await client.handshake(version);
-        const result = await client.call<RecvResult, RecvParams>("recv", params);
+        const result = await client.call<RecvResult, RecvParams>("recv", params, NO_TIMEOUT);
         if (jsonFlag) {
           writeNdjson(stdout, { type: "result", command: "recv", ok: true, ...result });
         } else {
@@ -696,13 +708,19 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
         );
       }
 
-      const client = await connectIpc({ endpoint, env });
+      const client = await connectIpc({
+        endpoint,
+        env,
+        ...(daemonArgs.length > 0 ? { daemonArgs } : {}),
+      });
       activeClient = client;
       try {
         await client.handshake(version);
-        const result = await client.call<VerifyResult, VerifyParams>("verify", {
-          path: targetPath,
-        });
+        const result = await client.call<VerifyResult, VerifyParams>(
+          "verify",
+          { path: path.resolve(targetPath) },
+          NO_TIMEOUT,
+        );
         if (jsonFlag) {
           writeNdjson(stdout, { type: "result", command: "verify", ...result });
         } else if (result.ok) {
@@ -750,7 +768,11 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
       }
 
       const params: HistoryParams = limit !== undefined ? { limit } : {};
-      const client = await connectIpc({ endpoint, env });
+      const client = await connectIpc({
+        endpoint,
+        env,
+        ...(daemonArgs.length > 0 ? { daemonArgs } : {}),
+      });
       activeClient = client;
       try {
         await client.handshake(version);
@@ -778,7 +800,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
       }
     }
 
-    if (command === "pause" || command === "resume") {
+    if (command === "pause" || command === "resume" || command === "cancel") {
       const transferId = positionals[1];
       if (!transferId) {
         return emitUsageError(
@@ -791,7 +813,11 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
         );
       }
 
-      const client = await connectIpc({ endpoint, env });
+      const client = await connectIpc({
+        endpoint,
+        env,
+        ...(daemonArgs.length > 0 ? { daemonArgs } : {}),
+      });
       activeClient = client;
       try {
         await client.handshake(version);

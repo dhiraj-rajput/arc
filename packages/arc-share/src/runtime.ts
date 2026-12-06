@@ -4,6 +4,9 @@ import type { ConnectOrSpawnOptions, IpcClientOptions } from "./ipc-client.js";
 import type { Handshake, JsonRpcNotification } from "./ipc-types.js";
 import type { RunInstallerFn } from "./update.js";
 
+/** For calls whose duration grows with file size: wait as long as the daemon needs. */
+export const NO_TIMEOUT = 0;
+
 export class UsageError extends Error {
   constructor(message: string) {
     super(message);
@@ -27,7 +30,11 @@ export type ExitCode = (typeof EXIT_CODES)[keyof typeof EXIT_CODES];
 
 export interface IpcConnectionLike {
   handshake(clientVersion: string): Promise<Handshake>;
-  call<TResult = unknown, TParams = unknown>(method: string, params?: TParams): Promise<TResult>;
+  call<TResult = unknown, TParams = unknown>(
+    method: string,
+    params?: TParams,
+    timeoutMs?: number,
+  ): Promise<TResult>;
   onNotification(listener: (notification: JsonRpcNotification) => void): () => void;
   close(): void;
 }

@@ -357,6 +357,14 @@ export async function maybePrintUpdateNotice(opts: PassiveNoticeOptions): Promis
   }
 }
 
+/** Characters that npm package specifiers and flags need; anything else is refused. */
+const SAFE_INSTALLER_ARG = /^[\w@./:+=-]+$/;
+
 export const defaultRunInstaller: RunInstallerFn = (bin, args, env) => {
-  execFileSync(bin, args, { env, stdio: "inherit" });
+  // npm, pnpm and yarn are `.cmd` shims on Windows, which only run through a shell.
+  const useShell = process.platform === "win32";
+  if (useShell && ![bin, ...args].every((part) => SAFE_INSTALLER_ARG.test(part))) {
+    throw new Error("Refusing to run the installer: unexpected characters in its arguments.");
+  }
+  execFileSync(bin, args, { env, stdio: "inherit", shell: useShell });
 };
