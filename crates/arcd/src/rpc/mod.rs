@@ -124,7 +124,7 @@ impl DaemonContext {
             shutdown_notify,
             shutting_down: AtomicBool::new(false),
             presence: Mutex::new(HashMap::new()),
-            pair_stage: Mutex::new(Some("idle".to_owned())),
+            pair_stage: Mutex::new(Some("idle:".to_owned())),
         }
     }
 
