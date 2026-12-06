@@ -94,13 +94,7 @@ pub(super) async fn export_collection(
             Ok(size) => size,
             Err(first_err) => {
                 warn!(hash = %blob_hash, error = %first_err, "collection blob export failed; re-fetching");
-                download_capped(
-                    ctx.downloader,
-                    HashAndFormat::raw(*blob_hash),
-                    peer_id,
-                    u64::MAX,
-                )
-                .await?;
+                download_capped(ctx, HashAndFormat::raw(*blob_hash), peer_id, u64::MAX).await?;
                 export_blob(ctx, *blob_hash, &stage_path).await?
             }
         };

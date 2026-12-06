@@ -1,8 +1,9 @@
 //! Per-connection JSON-RPC 2.0 dispatch, panic isolation, and notification streaming.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use arc_core::{
@@ -39,11 +40,16 @@ const MAX_RPC_PATH_WIDTH: usize = 4096;
 
 mod daemon_service;
 mod errors;
+mod phase5;
 mod social;
 mod transfer;
 
 use daemon_service::{handle_daemon_install, handle_daemon_uninstall};
 use errors::rpc_code;
+use phase5::{
+    handle_config_get, handle_config_set, handle_contacts_presence, handle_offers_manifest,
+    handle_transfers_list,
+};
 use social::{
     handle_contacts_list, handle_contacts_revoke, handle_contacts_trust, handle_offers_accept,
     handle_offers_decline, handle_offers_list, handle_pair_confirm, handle_pair_join,
@@ -84,6 +90,10 @@ pub struct DaemonContext {
     transfers_completed: AtomicU64,
     shutdown_notify: Arc<Notify>,
     shutting_down: AtomicBool,
+    /// Last presence reported per contact fingerprint, to announce only changes.
+    presence: Mutex<HashMap<String, String>>,
+    /// Last pairing stage announced for the hosted pairing, to announce only changes.
+    pair_stage: Mutex<Option<String>>,
 }
 
 impl DaemonContext {
@@ -113,7 +123,33 @@ impl DaemonContext {
             transfers_completed: AtomicU64::new(0),
             shutdown_notify,
             shutting_down: AtomicBool::new(false),
+            presence: Mutex::new(HashMap::new()),
+            pair_stage: Mutex::new(Some("idle:".to_owned())),
         }
+    }
+
+    /// Records `presence` for `fingerprint`; `true` when it differs from the last report.
+    pub(crate) fn note_presence(&self, fingerprint: &str, presence: &str) -> bool {
+        let mut guard = self
+            .presence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .insert(fingerprint.to_owned(), presence.to_owned())
+            .is_none_or(|previous| previous != presence)
+    }
+
+    /// Records the hosted pairing's `stage`; `true` when it differs from the last report.
+    pub(crate) fn note_pair_stage(&self, stage: &str) -> bool {
+        let mut guard = self
+            .pair_stage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.as_deref() == Some(stage) {
+            return false;
+        }
+        *guard = Some(stage.to_owned());
+        true
     }
 
     /// Stable CLI/RPC string label for [`Self::mode`].
@@ -309,6 +345,11 @@ async fn dispatch_request(
         "contacts.trust" => handle_contacts_trust(ctx, id, params),
         "contacts.revoke" => handle_contacts_revoke(ctx, id, params),
         "offers.list" => handle_offers_list(ctx, id),
+        "offers.manifest" => handle_offers_manifest(ctx, id, params),
+        "transfers.list" => handle_transfers_list(ctx, id),
+        "config.get" => handle_config_get(ctx, id, params),
+        "config.set" => handle_config_set(ctx, id, params),
+        "contacts.presence" => handle_contacts_presence(ctx, id, params).await,
         "offers.accept" => handle_offers_accept(ctx, id, params).await,
         "offers.decline" => handle_offers_decline(ctx, id, params).await,
         "daemon.install" => handle_daemon_install(ctx, id, params),

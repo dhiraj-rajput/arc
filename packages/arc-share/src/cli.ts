@@ -151,7 +151,25 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
     );
   }
 
+  const portFlag = typeof values.port === "string" ? values.port.trim() : undefined;
+  if (
+    portFlag !== undefined &&
+    !(/^[1-9][0-9]{0,4}$/.test(portFlag) && Number(portFlag) <= 65535)
+  ) {
+    return emitUsageError(
+      stderr,
+      stdout,
+      command,
+      "--port must be a UDP port between 1 and 65535.",
+      jsonFlag,
+      useColor,
+    );
+  }
+
   const daemonArgs: string[] = [];
+  if (portFlag) {
+    daemonArgs.push("--port", portFlag);
+  }
   if (lanOnlyFlag) {
     daemonArgs.push("--lan-only");
   }

@@ -8,6 +8,7 @@ mod helpers;
 pub mod path_telemetry;
 mod plane;
 mod trait_impls;
+mod upload;
 
 use std::fs;
 use std::path::PathBuf;
@@ -18,7 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use arc_core::{
-    BoxFuture, CoreError, DataPlane, EndpointId, FetchResult, PreparedShare, ProbeCheck, Transport,
+    BoxFuture, CoreError, DataPlane, EndpointId, FetchResult, PreparedShare, ProbeCheck,
+    ProgressFn, Transport, UploadReport,
 };
 use arc_proto::{OfferReplyKind, OfferSummary, Ticket, WireMessage};
 use arc_safety::ScannedFile;
@@ -36,7 +38,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 use tracing::{info, warn};
 
 use crate::control::{ArcControlHandler, send_wire_over_endpoint};
-use crate::doctor::{MdnsState, run_doctor_probe};
+use crate::doctor::{DoctorSettings, MdnsState, run_doctor_probe};
 pub use crate::error::TransportError;
 pub use crate::path_telemetry::{
     InterfaceSummary, PathInfoSnapshot, PathTelemetry, RouteKind, RouteTransition,
@@ -51,8 +53,8 @@ pub use crate::config::{
     SEND_WND_64_MIB, STREAM_RWND_32_MIB,
 };
 use crate::helpers::{
-    apply_custom_relays, attach_mdns_lookup, build_quic_transport_config, download_pool_options,
-    log_platform_datapath,
+    apply_custom_relays, apply_fixed_port, attach_mdns_lookup, build_quic_transport_config,
+    download_pool_options, log_platform_datapath,
 };
 
 #[derive(Debug)]
@@ -67,9 +69,13 @@ struct IrohTransportInner {
     mdns_state: MdnsState,
     mode: NetworkMode,
     relay_urls: Vec<String>,
+    relay_token_set: bool,
+    public_relay_fallback: bool,
+    port: Option<u16>,
     store: Mutex<Option<Arc<ArcStore>>>,
     peer_telemetry: Arc<TelemetryCache>,
     wire_rx: Mutex<Option<mpsc::UnboundedReceiver<(EndpointId, WireMessage)>>>,
+    uploads: broadcast::Sender<UploadReport>,
     shut_down: AtomicBool,
 }
 
@@ -99,15 +105,16 @@ impl IrohTransport {
         let quic_cfg = build_quic_transport_config(&config);
         let memory_lookup = MemoryLookup::new();
 
+        let token = config.relay_token.as_deref();
         let mut builder = match config.mode {
             NetworkMode::LanOnly => Endpoint::builder(presets::Minimal),
             NetworkMode::Hybrid => {
                 let b = Endpoint::builder(presets::N0);
-                apply_custom_relays(b, &config.relay_urls)?
+                apply_custom_relays(b, &config.relay_urls, token, config.public_relay_fallback)?
             }
             NetworkMode::ForceRelay => {
                 let b = Endpoint::builder(presets::N0).clear_ip_transports();
-                apply_custom_relays(b, &config.relay_urls)?
+                apply_custom_relays(b, &config.relay_urls, token, config.public_relay_fallback)?
             }
         }
         .address_lookup(memory_lookup.clone())
@@ -115,6 +122,13 @@ impl IrohTransport {
 
         if let Some(sk) = config.secret_key {
             builder = builder.secret_key(iroh::SecretKey::from_bytes(&sk));
+        }
+
+        if let Some(port) = config.port
+            && config.mode != NetworkMode::ForceRelay
+            && !config.loopback_only
+        {
+            builder = apply_fixed_port(builder, port)?;
         }
 
         if config.loopback_only && config.mode != NetworkMode::ForceRelay {
@@ -138,7 +152,8 @@ impl IrohTransport {
 
         let peer_telemetry = Arc::new(TelemetryCache::new());
         let (wire_tx, wire_rx) = mpsc::unbounded_channel();
-        let blobs_protocol = BlobsProtocol::new(&sender_store, None);
+        let (upload_events, uploads) = crate::upload::watch_uploads();
+        let blobs_protocol = BlobsProtocol::new(&sender_store, Some(upload_events));
         let control_handler =
             ArcControlHandler::new(wire_tx, Arc::clone(&peer_telemetry), memory_lookup.clone());
 
@@ -166,9 +181,13 @@ impl IrohTransport {
                 mdns_state,
                 mode: config.mode,
                 relay_urls: config.relay_urls,
+                relay_token_set: config.relay_token.is_some(),
+                public_relay_fallback: config.public_relay_fallback,
+                port: config.port,
                 store: Mutex::new(None),
                 peer_telemetry,
                 wire_rx: Mutex::new(Some(wire_rx)),
+                uploads,
                 shut_down: AtomicBool::new(false),
             }),
         })
@@ -299,6 +318,12 @@ impl IrohTransport {
         self.inner.peer_telemetry.subscribe()
     }
 
+    /// Subscribes to reports of what peers download from this node.
+    #[must_use]
+    pub fn subscribe_uploads(&self) -> broadcast::Receiver<UploadReport> {
+        self.inner.uploads.subscribe()
+    }
+
     /// Returns cached route/RTT telemetry for `peer` observed on recent connections.
     #[must_use]
     pub fn cached_peer_telemetry(&self, peer: EndpointId) -> Option<PathTelemetry> {
@@ -371,8 +396,13 @@ impl IrohTransport {
         run_doctor_probe(
             &self.inner.endpoint,
             &self.inner.mdns_state,
-            self.inner.mode,
-            &self.inner.relay_urls,
+            &DoctorSettings {
+                mode: self.inner.mode,
+                configured_relays: &self.inner.relay_urls,
+                relay_token_set: self.inner.relay_token_set,
+                public_relay_fallback: self.inner.public_relay_fallback,
+                port: self.inner.port,
+            },
             test_peer,
         )
         .await

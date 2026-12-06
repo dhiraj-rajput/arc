@@ -66,6 +66,14 @@ pub struct IrohConfig {
     pub send_window: u64,
     /// Optional 32-byte Ed25519 secret key binding a persistent `EndpointId` (e.g., per-device identity key).
     pub secret_key: Option<[u8; 32]>,
+    /// Access token sent to the custom relays in `relay_urls` (never to the public relays).
+    pub relay_token: Option<String>,
+    /// Also list the public n0 relays after the custom ones, so a custom relay that is down
+    /// or far away does not cut a peer off. Ignored when `relay_urls` is empty.
+    pub public_relay_fallback: bool,
+    /// Fixed local UDP port (IPv4 and IPv6) instead of a random one, so a router rule or a
+    /// firewall opening can target it. `None` lets the system choose.
+    pub port: Option<u16>,
 }
 
 impl Default for IrohConfig {
@@ -90,6 +98,9 @@ impl IrohConfig {
             stream_receive_window: STREAM_RWND_32_MIB,
             send_window: SEND_WND_64_MIB,
             secret_key: None,
+            relay_token: None,
+            public_relay_fallback: false,
+            port: None,
         }
     }
 
@@ -108,6 +119,9 @@ impl IrohConfig {
             stream_receive_window: STREAM_RWND_32_MIB,
             send_window: SEND_WND_64_MIB,
             secret_key: None,
+            relay_token: None,
+            public_relay_fallback: false,
+            port: None,
         }
     }
 
@@ -126,6 +140,9 @@ impl IrohConfig {
             stream_receive_window: STREAM_RWND_32_MIB,
             send_window: SEND_WND_64_MIB,
             secret_key: None,
+            relay_token: None,
+            public_relay_fallback: false,
+            port: None,
         }
     }
 
@@ -149,6 +166,27 @@ impl IrohConfig {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .collect();
+        self
+    }
+
+    /// Sets the access token for the custom relays.
+    #[must_use]
+    pub fn with_relay_token(mut self, token: Option<String>) -> Self {
+        self.relay_token = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        self
+    }
+
+    /// Adds the public n0 relays after the custom ones as a fallback.
+    #[must_use]
+    pub const fn with_public_relay_fallback(mut self, enabled: bool) -> Self {
+        self.public_relay_fallback = enabled;
+        self
+    }
+
+    /// Binds a fixed UDP port.
+    #[must_use]
+    pub const fn with_port(mut self, port: Option<u16>) -> Self {
+        self.port = port;
         self
     }
 }

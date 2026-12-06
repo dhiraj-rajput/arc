@@ -12,8 +12,8 @@ A feature counts only when the daemon actually uses it. Passing unit tests on an
 | 1 Engine, LAN, CLI | Partial | `send`, `get`, `recv`, `verify`, `history`, `doctor`; files, folders and several paths | A 1 GiB transfer between two physical machines on a LAN with no internet |
 | 2 Reliable transfer and speed gate | Partial | Verified streaming, no-overwrite publish, drift detection, pause, resume, cancel, free-space check, benchmark harness | Gate G1 is only provisionally passed on loopback ([ADR 0005](adr/0005-gate-g1-data-plane.md)): real hardware and the small-file target are open. Resume state is not persisted (see below). Fuzz and concurrency suites |
 | 3 Wide area and relay | Partial | LAN-only, hybrid and forced-relay daemon modes, relay deployment files | A direct connection between two different networks and the relay-to-direct upgrade (only relayed transfers have been seen); netlab scenarios that run a real workload |
-| 4 Identity, offers, notifications | Partial | Pairing with words confirmed on both sides, contacts and trust, offers that survive restarts, offline outbox, `recv` prompts and `--auto` with quarantine, daemon install | Desktop notifications are not wired to offers; Windows notifications report unavailable; macOS helper; service install is untested on macOS and Windows |
-| 5 TUI and npm release | In progress | CI, build and release workflows are merged (never run, since nothing is pushed). Live progress for `get`, `recv` and `send --wait` is being built on a separate branch and is not merged | The Ink TUI and its six screens, shell completions, `config`, `daemon logs`, history search; daemon prerequisites (transfer list, offer manifest, config and pairing events, contact presence, notifications); first real run of the workflows |
+| 4 Identity, offers, notifications | Partial | Pairing with words confirmed on both sides, contacts and trust, offers that survive restarts, offline outbox, `recv` prompts and `--auto` with quarantine, daemon install | Windows notifications report unavailable; macOS helper; service install is untested on macOS and Windows |
+| 5 TUI and npm release | In progress | Daemon side is merged: live progress for `get`, `recv` and `send --wait`, transfer list, offer manifest, settings, presence and pairing events. CI, build and release workflows are merged but have never run (nothing is pushed) | The Ink TUI and its six screens, shell completions, `config`, `daemon logs`, history search; first real run of the workflows |
 | 6 Waiting Room games | Partial | `packages/arc-games` is merged: Dino Dash, Snake, scores, a terminal harness (`play.ts`) and tests | Showing a game on the Transfer screen, which needs the Phase 5 TUI |
 | 7 Benchmark lab and tuning | Not started | Early `arc-bench` harness | |
 | 8 Advanced sharing | Not started | `.arcignore` already applies to sends | |
@@ -26,14 +26,16 @@ A feature counts only when the daemon actually uses it. Passing unit tests on an
 |---|---|---|
 | `cargo clippy --workspace --all-targets -D warnings`, and `cargo clippy -p arcd` | Linux (GitHub Codespace) | Clean |
 | `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu` | Cross-compiled on Linux | Clean |
-| `cargo nextest run --workspace` | Linux | 154 of 154 pass |
+| `cargo nextest run --workspace` | Linux | 163 of 163 pass |
 | `cargo deny check` | Linux | Pass |
-| biome, `tsc`, knip, vitest | Windows | Clean; 41 of 41 tests pass |
-| `scripts/e2e-two-daemons.mjs`: two real daemons driven through the CLI | Linux, one machine, LAN-only mode | 21 of 21 pass |
+| biome (packages, scripts, infra), `tsc`, knip, vitest | Windows | Clean; 45 of 45 tests pass |
+| `scripts/e2e-two-daemons.mjs`: two real daemons driven through the CLI | Linux, one machine, LAN-only mode | 21 of 21 pass (run one commit before the last one-line fix to the pairing watcher; not rerun after it) |
 | The same script with a release `x86_64-pc-windows-gnu` daemon | Native Windows 11, one machine, LAN-only mode | 21 of 21 pass (run before the fixes below) |
 | Windows daemon with spaces in its data and file paths; `daemon install --dry-run` | Native Windows 11, hybrid mode | Pass |
 | 50 MiB file, Codespace to WSL | Two networks, through a public relay | Received file matches (SHA-256); about 120 KB/s, with the relay reporting that it was throttling |
 | 5 MiB file and a nested folder, native Windows to Codespace | Two networks, through a public relay | Received files match (SHA-256); the 5 MiB file took 42 s |
+| 256 MiB file, two daemons on one Codespace forced through a local `iroh-relay` 1.6.0 with an access token | Loopback relay, release build | Received; about 42 MiB/s. A daemon without the token is refused by the relay |
+| 4 MiB file, same two daemons forced through the public n0 relay (52 ms away) | Same Codespace | About 119 KiB/s: the public relay's throttle is the limit, even with both ends on one fast network |
 | 5 MiB file and a nested folder, Codespace to native Windows and to WSL, with the fixed builds | Two networks, through a public relay | Received files match (SHA-256), empty subfolder kept, no staging folders left; about 43 s for 5 MiB |
 
 Testing between machines found three bugs, all fixed:
@@ -44,7 +46,8 @@ Testing between machines found three bugs, all fixed:
 
 **Not tested yet:**
 
-- A direct (hole-punched) connection between two networks; pairing and offers across the internet.
+- `infra/relay/bootstrap-vm.sh`, Let's Encrypt, the firewall rules and AWS costs on a real VM (no account was used); real relay throughput across continents.
+- A direct (hole-punched) or IPv6 connection between two networks; pairing and offers across the internet.
 - Rust unit and integration tests on native Windows; they are only linted there.
 - The Windows Credential Manager key store (test runs used the development keyfile) and a real service install.
 - The MSVC build that would actually ship, and anything on macOS or ARM.
@@ -62,7 +65,9 @@ Testing between machines found three bugs, all fixed:
 | Sending | There is no way to override the refusal to share `/` or the home folder |
 | CLI | `--approve` is rejected until it is implemented |
 | Windows | Toast notifications report unavailable; the scheduled-task service install has not run on Windows |
-| Progress | A running `arc get` prints nothing until it finishes, so a slow relayed download looks stuck |
+| Offers | `offers.manifest` returns only the file names the sender listed (a handful); the full list is known after download starts |
+| Presence | `contacts.presence` probes on request; nothing polls in the background |
+| Relays | The relay list is unordered: the endpoint picks its home relay by latency, so an own relay is used when it is nearest, not always |
 | Interrupting | Killing the `arc get` process leaves the download running in the daemon; use `arc cancel` |
 | Performance | The first daemon start takes several seconds (about 7 s on the Codespace) while the encrypted development keyfile is created; restarts are faster |
 
@@ -71,7 +76,6 @@ Testing between machines found three bugs, all fixed:
 Kept because the roadmap needs them. Either connect them or delete them when their phase is planned.
 
 - Resume records: `upsert_resume`, `PersistThrottle`, chunk bitfield, `verify_existing_chunk` (Phase 2).
-- Daemon configuration: `get_config`, `cas_config` (Phase 5 settings).
 - Notification actions and push hook in `arc-notify` (Phases 4 and 5).
 - Peer path probing: `probe_peer_path`, `peer_path_info` (`doctor --peer`, Phase 3).
 - `register_transfer_source`.
@@ -86,5 +90,5 @@ Kept because the roadmap needs them. Either connect them or delete them when the
    - Check that the coverage job and the package smoke job still match the repository.
    - Build all eight targets, release on tags with npm trusted publishing and provenance, claim the `@arc-share` scope.
 3. **Close the Phase 1 to 4 gaps** in the table above, starting with a two-machine LAN and internet test and the Gate G1 hardware run.
-4. **Phase 5.** The daemon needs these first: live progress events, a transfer list RPC, an offer manifest RPC, a config RPC, pairing events, contact presence and desktop notifications. Then the Ink TUI, shell completions, `config`, `daemon logs` and history search.
+4. **Phase 5.** The daemon side is done (progress events, `transfers.list`, `offers.manifest`, `config.get/set`, `pair.changed`, `contacts.presence`, desktop notifications for get and pairing). Next: the Ink TUI, shell completions, `config`, `daemon logs` and history search.
 5. Phases 6 to 10 as written in the plan. Phase 9 stays deferred.

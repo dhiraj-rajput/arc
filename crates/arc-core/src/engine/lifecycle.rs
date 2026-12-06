@@ -121,6 +121,33 @@ where
         }
     }
 
+    /// Records the bytes a running download holds and tells listeners. Reports that arrive
+    /// after a pause, cancel or completion are dropped.
+    pub(super) fn report_progress(&self, transfer_id: &str, bytes: u64) {
+        let now_ms = self.clock.now_unix().saturating_mul(1000);
+        let (bytes_transferred, total_bytes) = {
+            let mut guard = self.lock_state();
+            let Some(entry) = guard.transfers.get_mut(transfer_id) else {
+                return;
+            };
+            if entry.state != TransferLifecycle::Active {
+                return;
+            }
+            // Protocol overhead can push the raw count past the payload size.
+            entry.bytes_transferred = entry.bytes_transferred.max(bytes.min(entry.total_bytes));
+            entry
+                .estimator
+                .record(entry.bytes_transferred, entry.total_bytes, now_ms);
+            (entry.bytes_transferred, entry.total_bytes)
+        };
+        self.events.emit(CoreEvent::TransferProgress {
+            transfer_id: transfer_id.to_owned(),
+            state: OfferState::Transferring.label(),
+            bytes_transferred,
+            total_bytes,
+        });
+    }
+
     /// Marks a transfer whose files are all downloaded; it can no longer be paused or cancelled.
     pub(super) fn enter_verifying(&self, transfer_id: &str, bytes_transferred: u64) {
         self.advance_transfer(transfer_id, TransferLifecycle::Verifying, bytes_transferred);

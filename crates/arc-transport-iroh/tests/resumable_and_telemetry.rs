@@ -103,7 +103,7 @@ async fn adr0005_bbr_quic_windows_multifile_bounded_staging_and_hash_cache() {
     };
 
     let fetched = receiver
-        .fetch_by_ticket(ticket, recv_dir.clone())
+        .fetch_by_ticket(ticket, recv_dir.clone(), &|_| {})
         .await
         .unwrap();
     assert_eq!(fetched.files_received, 48);
@@ -210,7 +210,7 @@ async fn d05_d18_corrupt_partial_recovery_and_local_dedup() {
 
     // Receiver detects corruption via `ResumableReceiverFile`, cleans it, and re-fetches verified bytes!
     let fetched_1 = receiver
-        .fetch_by_ticket(ticket.clone(), out_dir_1.clone())
+        .fetch_by_ticket(ticket.clone(), out_dir_1.clone(), &|_| {})
         .await
         .unwrap();
     assert_eq!(fetched_1.bytes_received, payload.len() as u64);
@@ -242,7 +242,7 @@ async fn d05_d18_corrupt_partial_recovery_and_local_dedup() {
     sender.shutdown().await.unwrap();
 
     let fetched_2 = receiver
-        .fetch_by_ticket(ticket, out_dir_2.clone())
+        .fetch_by_ticket(ticket, out_dir_2.clone(), &|_| {})
         .await
         .unwrap();
     assert_eq!(fetched_2.files_received, 1);

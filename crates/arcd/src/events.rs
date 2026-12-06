@@ -3,12 +3,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arc_core::{CoreEvent, EndpointId, EventSink, RateEstimator, encode_hex};
 use arc_ipc::{
-    JSONRPC_VERSION, JsonRpcNotification, OfferItem, RouteChangedEvent, TransferDoneEvent,
-    TransferProgressEvent,
+    ContactPresence, JSONRPC_VERSION, JsonRpcNotification, OfferChangedEvent, OfferItem,
+    PairChangedEvent, RouteChangedEvent, TransferDoneEvent, TransferProgressEvent,
 };
 use arc_safety::sanitize_json_text;
 use arc_transport_iroh::{IrohTransport, RouteTransition};
@@ -18,6 +18,8 @@ use tracing::debug;
 const EVENT_BROADCAST_CAPACITY: usize = 256;
 const MAX_REASON_WIDTH: usize = 256;
 const TELEMETRY_CHUNK_BYTES: u64 = 16 * 1024;
+/// A transfer whose byte count has not moved for this long is reported as stalled.
+const STALL_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 struct TransferTelemetryState {
@@ -28,6 +30,9 @@ struct TransferTelemetryState {
     rtt_ms: Option<u32>,
     files_done: u64,
     files_total: u64,
+    /// Byte count of the previous event and when it last changed.
+    last_bytes: u64,
+    last_change: Instant,
 }
 
 impl TransferTelemetryState {
@@ -40,6 +45,8 @@ impl TransferTelemetryState {
             rtt_ms: None,
             files_done: 0,
             files_total: 1,
+            last_bytes: 0,
+            last_change: Instant::now(),
         }
     }
 }
@@ -120,6 +127,16 @@ impl DaemonEventSink {
             entry.rtt_ms = rtt_ms;
         }
         entry.files_total = files_total.max(1);
+    }
+
+    /// Notes which peer `transfer_id` talks to, so progress events can name the route.
+    pub fn set_transfer_peer(&self, transfer_id: &str, peer: EndpointId) {
+        self.telemetry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(transfer_id.to_owned())
+            .or_insert_with(TransferTelemetryState::new)
+            .peer_id = Some(peer);
     }
 
     /// Updates observed `route` and `rtt_ms` for `transfer_id`.
@@ -211,6 +228,26 @@ impl DaemonEventSink {
         self.send_notification("offer.received", item);
     }
 
+    /// Peer a tracked transfer talks to, when known.
+    #[must_use]
+    pub fn transfer_peer(&self, transfer_id: &str) -> Option<EndpointId> {
+        self.telemetry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(transfer_id)
+            .and_then(|state| state.peer_id)
+    }
+
+    /// Announces a change in whether a paired contact is reachable (`"contact.presence"`).
+    pub fn emit_contact_presence(&self, presence: ContactPresence) {
+        self.send_notification("contact.presence", presence);
+    }
+
+    /// Announces a new stage of a pairing (`"pair.changed"`).
+    pub fn emit_pair_changed(&self, event: PairChangedEvent) {
+        self.send_notification("pair.changed", event);
+    }
+
     /// Replays retained notification envelopes with `seq > since_seq` (`I06` resume cursor).
     #[must_use]
     pub fn replay_since(&self, since_seq: u64) -> (u64, Vec<serde_json::Value>) {
@@ -240,7 +277,9 @@ impl DaemonEventSink {
             params: Some(params),
         };
         if let Ok(val) = serde_json::to_value(notif) {
-            {
+            // Running progress is superseded within a second. Retaining it would push the
+            // events a client must not miss out of the replay buffer.
+            if !is_running_progress(&val) {
                 let mut hist = self
                     .history
                     .lock()
@@ -280,6 +319,13 @@ impl DaemonEventSink {
         if let Some(total) = files_total_override {
             entry.files_total = total.max(1);
         }
+        let live = entry
+            .peer_id
+            .and_then(|peer| self.transport.as_ref()?.cached_peer_telemetry(peer));
+        if let Some(tel) = live {
+            entry.route = Some(tel.route);
+            entry.rtt_ms = tel.rtt_ms.or(entry.rtt_ms);
+        }
         if let Some(r) = route_override {
             entry.route = Some(r);
         }
@@ -287,12 +333,25 @@ impl DaemonEventSink {
             entry.rtt_ms = Some(rtt);
         }
 
+        if bytes_transferred != entry.last_bytes {
+            entry.last_change = Instant::now();
+        }
+        let first_bytes = entry.last_bytes == 0 && bytes_transferred > 0;
+        entry.last_bytes = bytes_transferred;
+        let remaining = bytes_transferred < total_bytes;
+        let stalled = remaining && entry.last_change.elapsed() >= STALL_AFTER;
+
         let elapsed_ms = u64::try_from(entry.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let sample_ms = if bytes_transferred > 0 {
             elapsed_ms.max(1)
         } else {
             elapsed_ms
         };
+        // The first count may include bytes kept from an earlier attempt, which did not
+        // travel during this one.
+        if first_bytes && remaining {
+            entry.estimator.rebase(bytes_transferred, sample_ms);
+        }
         entry
             .estimator
             .record(bytes_transferred, total_bytes, sample_ms);
@@ -311,19 +370,6 @@ impl DaemonEventSink {
             chunks_verified,
         );
 
-        let cached_peer_tel = entry
-            .peer_id
-            .and_then(|peer| self.transport.as_ref()?.cached_peer_telemetry(peer));
-
-        if let Some(tel) = cached_peer_tel {
-            if entry.route.is_none() {
-                entry.route = Some(tel.route);
-            }
-            if entry.rtt_ms.is_none() {
-                entry.rtt_ms = tel.rtt_ms;
-            }
-        }
-
         snap.route.clone_from(&entry.route);
         snap.rtt_ms = entry.rtt_ms;
 
@@ -336,9 +382,9 @@ impl DaemonEventSink {
             files_total: entry.files_total,
             route: snap.route,
             rtt_ms: snap.rtt_ms,
-            throughput_bytes_per_sec: Some(snap.throughput_bps),
-            eta_secs: snap.eta_secs,
-            stalled: Some(snap.stalled),
+            throughput_bytes_per_sec: Some(if stalled { 0 } else { snap.throughput_bps }),
+            eta_secs: if stalled { None } else { snap.eta_secs },
+            stalled: Some(stalled),
             chunks_verified: Some(snap.chunks_verified),
         }
     }
@@ -350,6 +396,14 @@ impl DaemonEventSink {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.remove(transfer_id);
     }
+}
+
+/// A `transfer.progress` notification of a transfer that is still moving bytes.
+fn is_running_progress(notification: &serde_json::Value) -> bool {
+    let params = &notification["params"];
+    notification["method"] == "transfer.progress"
+        && matches!(params["state"].as_str(), Some("transferring" | "sending"))
+        && params["bytesTransferred"].as_u64() < params["totalBytes"].as_u64()
 }
 
 impl EventSink for DaemonEventSink {
@@ -424,13 +478,72 @@ impl EventSink for DaemonEventSink {
                 state,
                 reason,
             } => {
-                debug!(
-                    offer_id = %arc_core::encode_hex(&offer_id),
-                    state,
-                    reason = ?reason,
-                    "offer state changed"
+                self.send_notification(
+                    "offer.changed",
+                    OfferChangedEvent {
+                        offer_id: encode_hex(&offer_id),
+                        state: state.to_owned(),
+                        reason: reason.map(|r| sanitize_json_text(&r, MAX_REASON_WIDTH)),
+                    },
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn progress(bytes: u64) -> CoreEvent {
+        CoreEvent::TransferProgress {
+            transfer_id: "t".to_owned(),
+            state: "transferring",
+            bytes_transferred: bytes,
+            total_bytes: 1_000_000,
+        }
+    }
+
+    #[test]
+    fn running_progress_reaches_subscribers_but_is_not_replayed() {
+        let sink = DaemonEventSink::new();
+        let mut events = sink.subscribe();
+        sink.emit(progress(500_000));
+
+        let live = events.try_recv().unwrap();
+        assert_eq!(live["params"]["bytesTransferred"], 500_000);
+        assert_eq!(sink.replay_since(0).1.len(), 0);
+
+        sink.emit(progress(1_000_000));
+        assert_eq!(sink.replay_since(0).1.len(), 1);
+    }
+
+    #[test]
+    fn resumed_bytes_do_not_count_as_throughput() {
+        let sink = DaemonEventSink::new();
+        let mut events = sink.subscribe();
+        sink.emit(progress(0));
+        sink.emit(progress(900_000));
+        let _ = events.try_recv().unwrap();
+        let resumed = events.try_recv().unwrap();
+        assert_eq!(resumed["params"]["throughputBytesPerSec"], 0);
+        assert_eq!(resumed["params"]["stalled"], false);
+    }
+
+    #[test]
+    fn a_transfer_that_stops_moving_is_reported_stalled() {
+        let sink = DaemonEventSink::new();
+        let mut events = sink.subscribe();
+        sink.emit(progress(500_000));
+        sink.telemetry
+            .lock()
+            .unwrap()
+            .get_mut("t")
+            .unwrap()
+            .last_change -= STALL_AFTER;
+        sink.emit(progress(500_000));
+        let _ = events.try_recv().unwrap();
+        assert_eq!(events.try_recv().unwrap()["params"]["stalled"], true);
     }
 }

@@ -258,6 +258,22 @@ pub struct OfferItem {
     pub expires_at_unix: u64,
 }
 
+/// Notification payload emitted under `"offer.changed"` when an offer moves to a new state,
+/// whichever side sent it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ipc.ts")]
+pub struct OfferChangedEvent {
+    /// Hex-encoded 16-byte offer identifier, also the transfer identifier.
+    pub offer_id: String,
+    /// New lifecycle state label.
+    pub state: String,
+    /// Sanitized reason, when the state carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
 /// Result returned by `"offers.list"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

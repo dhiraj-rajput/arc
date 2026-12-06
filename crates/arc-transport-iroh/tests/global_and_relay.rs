@@ -53,7 +53,10 @@ async fn e02_mdns_disabled_manual_ticket_and_doctor_vlan_hint() {
     };
     let out_dir = tmp.path().join("out");
     fs::create_dir_all(&out_dir).unwrap();
-    let got = b.fetch_by_ticket(ticket, out_dir.clone()).await.unwrap();
+    let got = b
+        .fetch_by_ticket(ticket, out_dir.clone(), &|_| {})
+        .await
+        .unwrap();
     assert_eq!(got.bytes_received, prepared.total_bytes);
     assert_eq!(
         fs::read(out_dir.join("vlan.bin")).unwrap(),
@@ -185,6 +188,7 @@ async fn e11_e16_e19_doctor_probes_custom_relay_and_test_peer() {
         "outbound_udp",
         "mdns",
         "relay",
+        "direct_path",
         "udp_gso_gro",
         "test_peer",
     ] {
@@ -196,6 +200,14 @@ async fn e11_e16_e19_doctor_probes_custom_relay_and_test_peer() {
     let relay = checks.iter().find(|c| c.name == "relay").unwrap();
     assert_eq!(relay.status, ProbeStatus::Ok);
     assert!(relay.detail.contains("reachable("));
+    assert!(relay.detail.contains("home="), "{}", relay.detail);
+    assert!(relay.detail.contains("own_relays=1"), "{}", relay.detail);
+    let direct = checks.iter().find(|c| c.name == "direct_path").unwrap();
+    assert!(
+        direct.detail.contains("IPv6") && direct.detail.contains("IPv4"),
+        "{}",
+        direct.detail
+    );
 
     accept_task.abort();
     t.shutdown().await.unwrap();
@@ -271,7 +283,10 @@ async fn e23_random_udp_port_scan_packets_ignored_without_disruption() {
     };
     let out_dir = tmp.path().join("out");
     fs::create_dir_all(&out_dir).unwrap();
-    let got = b.fetch_by_ticket(ticket, out_dir.clone()).await.unwrap();
+    let got = b
+        .fetch_by_ticket(ticket, out_dir.clone(), &|_| {})
+        .await
+        .unwrap();
     assert_eq!(
         fs::read(out_dir.join("ok.bin")).unwrap(),
         b"resilient transfer after udp junk"
@@ -280,4 +295,68 @@ async fn e23_random_udp_port_scan_packets_ignored_without_disruption() {
 
     a.shutdown().await.unwrap();
     b.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_fixed_port_is_bound_and_reported_by_doctor() {
+    let probe = UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = IrohConfig::hybrid(tmp.path().join("fixed")).with_port(Some(port));
+    cfg.mdns = MdnsMode::Off;
+    let t = IrohTransport::bind(cfg).await.unwrap();
+    let ports: Vec<u16> = t
+        .endpoint()
+        .bound_sockets()
+        .iter()
+        .map(std::net::SocketAddr::port)
+        .collect();
+    assert!(ports.contains(&port), "bound {ports:?}, wanted {port}");
+
+    let checks = t.doctor_probe().await.unwrap();
+    let direct = checks.iter().find(|c| c.name == "direct_path").unwrap();
+    assert!(
+        direct.detail.contains(&format!("fixed UDP port {port}")),
+        "{}",
+        direct.detail
+    );
+    t.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn public_relays_are_an_opt_in_fallback_and_the_token_stays_secret() {
+    let tmp = TempDir::new().unwrap();
+    let own = "http://127.0.0.1:9";
+    let mut only = IrohConfig::hybrid(tmp.path().join("only")).with_relay_urls([own]);
+    only.mdns = MdnsMode::Off;
+    let t = IrohTransport::bind(only).await.unwrap();
+    assert_eq!(t.relay_urls(), [own.to_owned()]);
+    t.shutdown().await.unwrap();
+
+    let mut both = IrohConfig::hybrid(tmp.path().join("both"))
+        .with_relay_urls([own])
+        .with_relay_token(Some(" secret ".to_owned()))
+        .with_public_relay_fallback(true);
+    both.mdns = MdnsMode::Off;
+    assert_eq!(both.relay_token.as_deref(), Some("secret"));
+    let t = IrohTransport::bind(both).await.unwrap();
+    let checks = t.doctor_probe().await.unwrap();
+    let relay = checks.iter().find(|c| c.name == "relay").unwrap();
+    assert!(
+        relay.detail.contains("access_token=set"),
+        "{}",
+        relay.detail
+    );
+    assert!(
+        relay.detail.contains("public_fallback=on"),
+        "{}",
+        relay.detail
+    );
+    assert!(
+        !relay.detail.contains("secret"),
+        "token must never be printed"
+    );
+    t.shutdown().await.unwrap();
 }

@@ -45,6 +45,10 @@ impl TransferLifecycle {
 pub(super) struct TrackedTransfer {
     pub(super) transfer_id: String,
     pub(super) total_bytes: u64,
+    /// Number of files in a share served from this node; 1 otherwise.
+    pub(super) file_count: u64,
+    /// Content this node serves to a peer rather than downloads.
+    pub(super) outbound: bool,
     pub(super) bytes_transferred: u64,
     pub(super) state: TransferLifecycle,
     pub(super) paused: bool,
@@ -63,6 +67,8 @@ impl TrackedTransfer {
         Self {
             transfer_id,
             total_bytes,
+            file_count: 1,
+            outbound: false,
             bytes_transferred: 0,
             state: TransferLifecycle::Active,
             paused: false,

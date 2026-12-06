@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use arc_core::{DISPLAY_WIDTH_CAP, EndpointId, FetchResult};
+use arc_core::{DISPLAY_WIDTH_CAP, EndpointId, FetchResult, ProgressFn};
 use arc_proto::{MAX_TOP_NAMES, OfferSummary, Ticket};
 use arc_safety::{SafetyError, sanitize_display};
 use arc_storage::{ArcStore, HistoryFile};
@@ -25,7 +25,7 @@ use super::paths::{ensure_abs_dir, prepare_export_staging_path, sanitize_safe_re
 use super::publish::{lock_content, publish_staged_file};
 use super::staging::StagingSession;
 use crate::error::TransportError;
-use crate::path_telemetry::{TelemetryCache, path_telemetry, record_endpoint_telemetry};
+use crate::path_telemetry::TelemetryCache;
 
 /// Number of files a ticket is assumed to reference at most; tickets do not declare a count.
 const TICKET_FILE_ALLOWANCE: u64 = 4096;
@@ -36,11 +36,11 @@ pub(crate) struct FetchContext<'a> {
     pub(crate) downloader: &'a Downloader,
     pub(crate) history_store: Option<&'a ArcStore>,
     pub(crate) telemetry: &'a TelemetryCache,
+    pub(crate) progress: ProgressFn<'a>,
 }
 
 /// One single-file download request.
 struct SingleBlob<'a> {
-    peer: EndpointId,
     peer_id: iroh::EndpointId,
     hash: Hash,
     size: u64,
@@ -71,7 +71,6 @@ pub(crate) async fn fetch_by_ticket_blobs(
         .map_err(|e| TransportError::Endpoint(format!("invalid ticket endpoint id: {e}")))?;
     let safe_rel = sanitize_safe_rel_path(&ticket.file_name)?;
     let blob = SingleBlob {
-        peer: ticket.endpoint_id,
         peer_id,
         hash: Hash::from_bytes(ticket.root_hash),
         size: ticket.total_bytes,
@@ -118,7 +117,6 @@ pub(crate) async fn fetch_offer_blobs(
         let raw_name = summary.top_names.first().map_or("arc-file", String::as_str);
         let safe_rel = sanitize_safe_rel_path(raw_name)?;
         let blob = SingleBlob {
-            peer,
             peer_id,
             hash: root_hash,
             size: summary.total_bytes,
@@ -131,14 +129,12 @@ pub(crate) async fn fetch_offer_blobs(
     }
 
     download_capped(
-        ctx.downloader,
+        ctx,
         HashAndFormat::hash_seq(root_hash),
         peer_id,
         download_cap(summary.total_bytes, summary.file_count),
     )
     .await?;
-
-    record_peer_route(ctx.endpoint, peer_id, peer, ctx.telemetry).await;
 
     let collection = load_collection(ctx, root_hash).await?;
     check_collection_matches_offer(ctx, &collection, &summary).await?;
@@ -216,7 +212,7 @@ async fn try_fetch_collection(
 ) -> Result<Option<Vec<HistoryFile>>, TransportError> {
     let content = HashAndFormat::hash_seq(blob.hash);
     let cap = download_cap(blob.size, blob.file_allowance);
-    if download_capped(ctx.downloader, content, blob.peer_id, cap)
+    if download_capped(ctx, content, blob.peer_id, cap)
         .await
         .is_err()
     {
@@ -276,13 +272,12 @@ async fn download_and_publish(
     blob: &SingleBlob<'_>,
 ) -> Result<PathBuf, TransportError> {
     download_capped(
-        ctx.downloader,
+        ctx,
         HashAndFormat::raw(blob.hash),
         blob.peer_id,
         download_cap(blob.size, blob.file_allowance),
     )
     .await?;
-    record_peer_route(ctx.endpoint, blob.peer_id, blob.peer, ctx.telemetry).await;
 
     let stage_path = prepare_export_staging_path(blob.out_dir, blob.hash)?;
     let _cleanup = TempFileCleanup(stage_path.clone());
@@ -316,15 +311,4 @@ fn discard_partial(out_dir: &Path, hash: Hash) -> Result<(), TransportError> {
         let _ = fs::remove_file(&partial);
     }
     Ok(())
-}
-
-async fn record_peer_route(
-    endpoint: &Endpoint,
-    peer_id: iroh::EndpointId,
-    peer_bytes: EndpointId,
-    telemetry: &TelemetryCache,
-) {
-    if let Some(tel) = path_telemetry(endpoint, peer_id).await {
-        record_endpoint_telemetry(telemetry, peer_bytes, tel);
-    }
 }

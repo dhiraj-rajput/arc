@@ -9,6 +9,7 @@ use crate::rpc::{
     sanitize_display, validate_mode_flags, warn,
 };
 
+#[allow(clippy::too_many_lines)]
 pub(in crate::rpc) async fn handle_get(
     ctx: &DaemonContext,
     id: JsonRpcId,
@@ -105,6 +106,7 @@ pub(in crate::rpc) async fn handle_get(
         Ok(outcome) => {
             ctx.record_completed_transfer();
             apply_quarantine_to_transfer(ctx, &outcome.transfer_id, "ticket", false);
+            notify_get_done(ctx, &outcome).await;
             ok_response(
                 id,
                 GetResult {
@@ -115,7 +117,10 @@ pub(in crate::rpc) async fn handle_get(
                 },
             )
         }
-        Err(err) => core_error_response(id, &err),
+        Err(err) => {
+            notify_get_failed(ctx, &parsed.ticket, now, &err).await;
+            core_error_response(id, &err)
+        }
     }
 }
 
@@ -157,13 +162,6 @@ pub(in crate::rpc) async fn handle_recv(
         for offer in pending {
             let _guard = ctx.enter_transfer();
             let transfer_id = encode_hex(&offer.summary.offer_id);
-            ctx.engine.events().register_transfer_meta(
-                &transfer_id,
-                Some(offer.peer),
-                None,
-                None,
-                offer.summary.file_count.max(1),
-            );
             if let Err(err) = accept_offer_and_quarantine(
                 ctx,
                 offer.summary.offer_id,
@@ -209,6 +207,29 @@ pub(in crate::rpc) fn apply_quarantine_to_transfer(
     }
 }
 
+async fn notify_get_done(ctx: &DaemonContext, outcome: &arc_core::GetOutcome) {
+    let _ = ctx
+        .notifier
+        .dispatch(&NotificationPayload::transfer_complete(
+            &outcome.transfer_id,
+            "ticket",
+            &outcome.out_dir.to_string_lossy(),
+        ))
+        .await;
+}
+
+async fn notify_get_failed(ctx: &DaemonContext, ticket: &str, now: u64, err: &arc_core::CoreError) {
+    let transfer_id = Ticket::decode(ticket, now)
+        .map_or_else(|_| "ticket".to_owned(), |t| encode_hex(&t.root_hash[..16]));
+    let _ = ctx
+        .notifier
+        .dispatch(&NotificationPayload::transfer_failed(
+            &transfer_id,
+            &err.to_string(),
+        ))
+        .await;
+}
+
 /// Accepts an offer via `ArcEngine`, clears persistent pending entry, applies `C19` quarantine,
 /// and broadcasts completion notification (`Phase 4`).
 pub async fn accept_offer_and_quarantine(
@@ -218,11 +239,30 @@ pub async fn accept_offer_and_quarantine(
     selection: Option<Vec<usize>>,
     override_fully_trusted: Option<bool>,
 ) -> anyhow::Result<arc_core::GetOutcome> {
-    let peer = ctx.engine.get_offer(&offer_id).map(|r| r.peer);
-    let outcome = ctx
-        .engine
-        .accept_offer(offer_id, selection, &out_dir)
-        .await?;
+    let record = ctx.engine.get_offer(&offer_id);
+    let peer = record.as_ref().map(|r| r.peer);
+    if let Some(rec) = &record {
+        ctx.engine.events().register_transfer_meta(
+            &encode_hex(&offer_id),
+            Some(rec.peer),
+            None,
+            None,
+            rec.summary.file_count,
+        );
+    }
+    let outcome = match ctx.engine.accept_offer(offer_id, selection, &out_dir).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            let _ = ctx
+                .notifier
+                .dispatch(&NotificationPayload::transfer_failed(
+                    &encode_hex(&offer_id),
+                    &err.to_string(),
+                ))
+                .await;
+            return Err(err.into());
+        }
+    };
     ctx.record_completed_transfer();
 
     let (origin_label, default_ft) = match peer {

@@ -62,9 +62,11 @@ pub(super) async fn run_accept_loop(
     pumps.wire.abort();
     pumps.route.abort();
     pumps.outbox.abort();
+    pumps.upload.abort();
     let _ = pumps.wire.await;
     let _ = pumps.route.await;
     let _ = pumps.outbox.await;
+    let _ = pumps.upload.await;
 
     if let Err(err) = loop_ctx.transport.shutdown().await {
         warn!(error = %err, "IrohTransport shutdown error");

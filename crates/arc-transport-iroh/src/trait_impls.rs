@@ -3,8 +3,8 @@
 use super::{
     BoxFuture, CoreError, DataPlane, EndpointId, FetchContext, FetchResult, IrohTransport,
     NetworkMode, OfferReplyKind, OfferSummary, Ordering, PathBuf, PreparedShare, ProbeCheck,
-    ScannedFile, Ticket, Transport, WireMessage, fetch_by_ticket_blobs, fetch_offer_blobs,
-    send_file_blobs, send_wire_over_endpoint,
+    ProgressFn, ScannedFile, Ticket, Transport, WireMessage, fetch_by_ticket_blobs,
+    fetch_offer_blobs, send_file_blobs, send_wire_over_endpoint,
 };
 
 impl Transport for IrohTransport {
@@ -80,11 +80,12 @@ impl DataPlane for IrohTransport {
         })
     }
 
-    fn fetch_by_ticket(
-        &self,
+    fn fetch_by_ticket<'a>(
+        &'a self,
         ticket: Ticket,
         out_dir: PathBuf,
-    ) -> BoxFuture<'_, Result<FetchResult, CoreError>> {
+        progress: ProgressFn<'a>,
+    ) -> BoxFuture<'a, Result<FetchResult, CoreError>> {
         Box::pin(async move {
             if self.inner.shut_down.load(Ordering::SeqCst) {
                 return Err(CoreError::DataPlane("transport is shut down".to_owned()));
@@ -96,6 +97,7 @@ impl DataPlane for IrohTransport {
                 downloader: &self.inner.downloader,
                 history_store: store.as_deref(),
                 telemetry: &self.inner.peer_telemetry,
+                progress,
             };
             fetch_by_ticket_blobs(&ctx, ticket, out_dir)
                 .await
@@ -103,13 +105,14 @@ impl DataPlane for IrohTransport {
         })
     }
 
-    fn fetch_offer(
-        &self,
+    fn fetch_offer<'a>(
+        &'a self,
         peer: EndpointId,
         summary: OfferSummary,
         selection: Option<Vec<usize>>,
         out_dir: PathBuf,
-    ) -> BoxFuture<'_, Result<FetchResult, CoreError>> {
+        progress: ProgressFn<'a>,
+    ) -> BoxFuture<'a, Result<FetchResult, CoreError>> {
         Box::pin(async move {
             if self.inner.shut_down.load(Ordering::SeqCst) {
                 return Err(CoreError::DataPlane("transport is shut down".to_owned()));
@@ -121,6 +124,7 @@ impl DataPlane for IrohTransport {
                 downloader: &self.inner.downloader,
                 history_store: store.as_deref(),
                 telemetry: &self.inner.peer_telemetry,
+                progress,
             };
             fetch_offer_blobs(&ctx, peer, summary, selection, out_dir)
                 .await

@@ -6,6 +6,7 @@ mod offers;
 mod outcome;
 mod send;
 mod tracked;
+mod upload;
 
 use tracked::{
     EngineState, FetchMeta, InFlightError, InFlightGuard, InFlightOutcome, TrackedTransfer,
@@ -38,6 +39,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 pub use outcome::{GetOutcome, OfferAction, SendOutcome, SendOutcomeState, VerifyOutcome};
+pub use upload::UploadReport;
 
 /// Maximum display width applied to remote untrusted strings in events/logs.
 pub const DISPLAY_WIDTH_CAP: usize = 128;
@@ -152,6 +154,17 @@ where
             .transfers
             .get(transfer_id)
             .map(TrackedTransfer::snapshot)
+    }
+
+    /// Returns a snapshot of every tracked transfer, each with `true` when this node serves it.
+    #[must_use]
+    pub fn transfer_snapshots(&self) -> Vec<(TransferSnapshot, bool)> {
+        let guard = self.lock_state();
+        guard
+            .transfers
+            .values()
+            .map(|t| (t.snapshot(), t.outbound))
+            .collect()
     }
 
     /// Sweeps expired offers and emits `OfferStateChanged` events for each.

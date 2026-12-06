@@ -230,9 +230,10 @@ where
             total_bytes: meta.expected_bytes,
         });
 
+        let report = |bytes| self.report_progress(&transfer_id, bytes);
         let fetch = || {
             self.data_plane
-                .fetch_by_ticket(ticket.clone(), out_dir.to_path_buf())
+                .fetch_by_ticket(ticket.clone(), out_dir.to_path_buf(), &report)
         };
         let fetched = match self.run_interruptible(&transfer_id, fetch).await {
             Ok(res) => res,

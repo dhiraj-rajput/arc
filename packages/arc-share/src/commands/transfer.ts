@@ -8,14 +8,16 @@ import type {
   SendParams,
   SendResult,
 } from "../ipc-types.js";
-import { attachNotificationPrinter, writeNdjson } from "../output.js";
+import { writeNdjson } from "../output.js";
+import { attachNotificationPrinter } from "../progress.js";
 import { runReceiveLoop } from "../recv-loop.js";
 import { askOnTerminal, EXIT_CODES, type ExitCode, NO_TIMEOUT } from "../runtime.js";
+import { watchSendEnd } from "../send-wait.js";
 import type { Invocation } from "./context.js";
 
 /** `arc send <path…>`. */
 export async function runSendCommand(run: Invocation): Promise<ExitCode> {
-  const { stdout, version, jsonFlag, values, positionals } = run;
+  const { stdout, version, jsonFlag, values, positionals, isTTY } = run;
   const { lanOnly: lanOnlyFlag, forceRelay: forceRelayFlag, relayUrl: relayUrlFlag } = run.network;
 
   const targets = positionals.slice(1);
@@ -34,10 +36,15 @@ export async function runSendCommand(run: Invocation): Promise<ExitCode> {
   };
 
   const client = await run.connect();
-  const detach = attachNotificationPrinter(client, stdout, "send", jsonFlag);
+  const printer = attachNotificationPrinter(client, stdout, { command: "send", jsonFlag, isTTY });
+  const sendEnd = values.wait ? watchSendEnd(client) : undefined;
   try {
     await client.handshake(version);
+    if (isTTY && !jsonFlag) {
+      stdout.write("Preparing files...\n");
+    }
     const result = await client.call<SendResult, SendParams>("send", params, NO_TIMEOUT);
+    printer.endStatusLine();
     if (jsonFlag) {
       writeNdjson(stdout, { type: "result", command: "send", ok: true, ...result });
     } else {
@@ -52,16 +59,40 @@ export async function runSendCommand(run: Invocation): Promise<ExitCode> {
         stdout.write("The peer is offline; the offer is saved and will be retried.\n");
       }
     }
-    return result.state === "declined" ? EXIT_CODES.DECLINED : EXIT_CODES.OK;
+    if (result.state === "declined") {
+      return EXIT_CODES.DECLINED;
+    }
+    if (!sendEnd || result.state === "completed") {
+      return EXIT_CODES.OK;
+    }
+    if (!jsonFlag) {
+      stdout.write("Waiting for the peer to download (Ctrl+C stops waiting, not the share)...\n");
+    }
+    const end = await sendEnd.wait(result.transferId);
+    printer.endStatusLine();
+    if (jsonFlag) {
+      writeNdjson(stdout, {
+        type: "end",
+        command: "send",
+        ok: end.exitCode === EXIT_CODES.OK,
+        transferId: result.transferId,
+        exitCode: end.exitCode,
+        message: end.summary,
+      });
+    } else {
+      stdout.write(`${end.summary}\n`);
+    }
+    return end.exitCode;
   } finally {
-    detach();
+    sendEnd?.stop();
+    printer.detach();
     client.close();
   }
 }
 
 /** `arc get <ticket>`. */
 export async function runGetCommand(run: Invocation): Promise<ExitCode> {
-  const { stdout, version, jsonFlag, values, positionals } = run;
+  const { stdout, version, jsonFlag, values, positionals, isTTY } = run;
   const { lanOnly: lanOnlyFlag, forceRelay: forceRelayFlag, relayUrl: relayUrlFlag } = run.network;
 
   const ticket = positionals[1];
@@ -78,10 +109,11 @@ export async function runGetCommand(run: Invocation): Promise<ExitCode> {
   };
 
   const client = await run.connect();
-  const detach = attachNotificationPrinter(client, stdout, "get", jsonFlag);
+  const printer = attachNotificationPrinter(client, stdout, { command: "get", jsonFlag, isTTY });
   try {
     await client.handshake(version);
     const result = await client.call<GetResult, GetParams>("get", params, NO_TIMEOUT);
+    printer.endStatusLine();
     if (jsonFlag) {
       writeNdjson(stdout, { type: "result", command: "get", ok: true, ...result });
     } else {
@@ -91,7 +123,7 @@ export async function runGetCommand(run: Invocation): Promise<ExitCode> {
     }
     return EXIT_CODES.OK;
   } finally {
-    detach();
+    printer.detach();
     client.close();
   }
 }
@@ -106,7 +138,7 @@ export async function runRecvCommand(run: Invocation): Promise<ExitCode> {
   };
 
   const client = await run.connect();
-  const detach = attachNotificationPrinter(client, stdout, "recv", jsonFlag);
+  const printer = attachNotificationPrinter(client, stdout, { command: "recv", jsonFlag, isTTY });
   try {
     await client.handshake(version);
     // With someone at the terminal, stay open and ask about each offer.
@@ -115,12 +147,14 @@ export async function runRecvCommand(run: Invocation): Promise<ExitCode> {
         client,
         stdout,
         ask: io.ask ?? askOnTerminal,
+        endStatusLine: printer.endStatusLine,
         outDir: params.outDir,
         auto: Boolean(values.auto),
       });
       return EXIT_CODES.OK;
     }
     const result = await client.call<RecvResult, RecvParams>("recv", params, NO_TIMEOUT);
+    printer.endStatusLine();
     if (jsonFlag) {
       writeNdjson(stdout, { type: "result", command: "recv", ok: true, ...result });
     } else {
@@ -130,7 +164,7 @@ export async function runRecvCommand(run: Invocation): Promise<ExitCode> {
     }
     return EXIT_CODES.OK;
   } finally {
-    detach();
+    printer.detach();
     client.close();
   }
 }

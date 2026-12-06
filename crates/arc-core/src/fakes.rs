@@ -11,7 +11,7 @@ use arc_safety::ScannedFile;
 use crate::error::CoreError;
 use crate::traits::{
     BoxFuture, Clock, CoreEvent, DataPlane, EndpointId, EventSink, FetchResult, Fs, OfferId,
-    PreparedShare, ProbeCheck, ProbeStatus, RootHash, Transport,
+    PreparedShare, ProbeCheck, ProbeStatus, ProgressFn, RootHash, Transport,
 };
 
 /// Deterministic manual clock backed by an [`AtomicU64`].
@@ -480,12 +480,14 @@ impl DataPlane for FakeDataPlane {
         })
     }
 
-    fn fetch_by_ticket(
-        &self,
+    fn fetch_by_ticket<'a>(
+        &'a self,
         ticket: Ticket,
         out_dir: PathBuf,
-    ) -> BoxFuture<'_, Result<FetchResult, CoreError>> {
+        progress: ProgressFn<'a>,
+    ) -> BoxFuture<'a, Result<FetchResult, CoreError>> {
         Box::pin(async move {
+            progress(ticket.total_bytes / 2);
             let mut guard = self
                 .inner
                 .lock()
@@ -515,14 +517,16 @@ impl DataPlane for FakeDataPlane {
         })
     }
 
-    fn fetch_offer(
-        &self,
+    fn fetch_offer<'a>(
+        &'a self,
         _peer: EndpointId,
         summary: OfferSummary,
         selection: Option<Vec<usize>>,
         out_dir: PathBuf,
-    ) -> BoxFuture<'_, Result<FetchResult, CoreError>> {
+        progress: ProgressFn<'a>,
+    ) -> BoxFuture<'a, Result<FetchResult, CoreError>> {
         Box::pin(async move {
+            progress(summary.total_bytes / 2);
             let mut guard = self
                 .inner
                 .lock()

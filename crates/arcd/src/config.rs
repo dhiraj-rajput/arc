@@ -11,6 +11,12 @@ pub struct DaemonConfig {
     pub mode: NetworkMode,
     /// Optional custom relay server URLs.
     pub relay_urls: Vec<String>,
+    /// Access token for the custom relays (environment or config file only).
+    pub relay_token: Option<String>,
+    /// List the public n0 relays after the custom ones (default `true`).
+    pub public_relay_fallback: bool,
+    /// Fixed local UDP port, so a router or firewall rule can target it.
+    pub port: Option<u16>,
     /// Optional explicit data directory override.
     pub data_dir: Option<PathBuf>,
     /// Optional explicit IPC socket / named pipe path override.
@@ -26,6 +32,9 @@ impl Default for DaemonConfig {
         Self {
             mode: NetworkMode::Hybrid,
             relay_urls: Vec::new(),
+            relay_token: None,
+            public_relay_fallback: true,
+            port: None,
             data_dir: None,
             ipc_path: None,
             mdns: MdnsMode::Advertise,
@@ -46,6 +55,9 @@ impl From<CliOptions> for DaemonConfig {
         Self {
             mode,
             relay_urls: opts.relay_urls,
+            relay_token: None,
+            public_relay_fallback: opts.public_relays.unwrap_or(true),
+            port: opts.port,
             data_dir: opts.data_dir,
             ipc_path: opts.ipc_path,
             mdns: if mode == NetworkMode::ForceRelay {

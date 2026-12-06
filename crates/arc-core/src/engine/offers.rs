@@ -267,12 +267,14 @@ where
             total_bytes: meta.expected_bytes,
         });
 
+        let report = |bytes| self.report_progress(&meta.transfer_id, bytes);
         let fetch = || {
             self.data_plane.fetch_offer(
                 record.peer,
                 record.summary.clone(),
                 selection.clone(),
                 out_dir.to_path_buf(),
+                &report,
             )
         };
         let fetched = match self.run_interruptible(&meta.transfer_id, fetch).await {
@@ -504,6 +506,10 @@ where
         });
         if record.direction == OfferDirection::Outbound {
             self.record_outbound_history(&record, HistoryStatus::Cancelled, None);
+            self.events.emit(CoreEvent::TransferFailed {
+                transfer_id: encode_hex(&offer_id),
+                reason: "cancelled by peer".to_owned(),
+            });
         }
         Ok(())
     }

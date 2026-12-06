@@ -20,21 +20,53 @@ pub(crate) fn download_pool_options(connect_timeout: Duration) -> connection_poo
     options
 }
 
+/// Relay list for the endpoint: the custom relays first, with the access token when one is
+/// set, then (optionally) the public n0 relays without it. The endpoint picks its home relay
+/// by measured latency, so the order does not force a choice; it only decides what exists.
 pub(crate) fn apply_custom_relays(
     builder: iroh::endpoint::Builder,
     relay_urls: &[String],
+    token: Option<&str>,
+    public_fallback: bool,
 ) -> Result<iroh::endpoint::Builder, TransportError> {
     if relay_urls.is_empty() {
         return Ok(builder);
     }
-    let mut parsed = Vec::with_capacity(relay_urls.len());
+    let map = RelayMap::empty();
     for raw in relay_urls {
         let url = RelayUrl::from_str(raw.trim()).map_err(|e| {
             TransportError::Endpoint(format!("invalid custom relay URL `{raw}`: {e}"))
         })?;
-        parsed.push(url);
+        let mut config = iroh::RelayConfig::from(url.clone());
+        if let Some(token) = token {
+            config = config.with_auth_token(token);
+        }
+        map.insert(url, Arc::new(config));
     }
-    Ok(builder.relay_mode(RelayMode::Custom(RelayMap::from_iter(parsed))))
+    if public_fallback {
+        map.extend(&iroh::defaults::prod::default_relay_map());
+    }
+    Ok(builder.relay_mode(RelayMode::Custom(map)))
+}
+
+/// Binds the fixed port on IPv4 and, when the host has IPv6, on IPv6 too.
+pub(crate) fn apply_fixed_port(
+    builder: iroh::endpoint::Builder,
+    port: u16,
+) -> Result<iroh::endpoint::Builder, TransportError> {
+    let bad = |e: &dyn std::fmt::Display| TransportError::Endpoint(format!("invalid port: {e}"));
+    builder
+        .clear_ip_transports()
+        .bind_addr(std::net::SocketAddr::from((
+            std::net::Ipv4Addr::UNSPECIFIED,
+            port,
+        )))
+        .map_err(|e| bad(&e))?
+        .bind_addr_with_opts(
+            std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)),
+            iroh::endpoint::BindOpts::default().set_is_required(false),
+        )
+        .map_err(|e| bad(&e))
 }
 
 pub(crate) fn log_platform_datapath(

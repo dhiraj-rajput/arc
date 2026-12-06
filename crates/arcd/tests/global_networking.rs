@@ -83,6 +83,23 @@ fn arcd_cli_force_relay_and_relay_url_parsing_and_conflicts() {
         parse_args(["--relay-url".to_owned(), "ftp://invalid".to_owned()]).is_err(),
         "non-http(s) relay URL must fail"
     );
+
+    let CliAction::Run(opts) =
+        parse_args(["--port=7842".to_owned(), "--no-public-relays".to_owned()]).unwrap()
+    else {
+        panic!("expected Run");
+    };
+    assert_eq!(opts.port, Some(7842));
+    let cfg = DaemonConfig::from(opts);
+    assert!(!cfg.public_relay_fallback);
+    assert_eq!(cfg.port, Some(7842));
+    assert!(DaemonConfig::default().public_relay_fallback);
+    for bad in ["0", "70000", "x"] {
+        assert!(
+            parse_args(["--port".to_owned(), bad.to_owned()]).is_err(),
+            "--port {bad} must fail"
+        );
+    }
 }
 
 #[tokio::test]
@@ -190,6 +207,9 @@ async fn arcd_force_relay_mode_and_route_changed_events() {
     let fr_daemon = start_daemon(DaemonConfig {
         mode: NetworkMode::ForceRelay,
         relay_urls: vec![format!("http://{relay_addr}")],
+        relay_token: None,
+        public_relay_fallback: false,
+        port: None,
         data_dir: Some(tmp.path().join("fr-data")),
         ipc_path: Some(fr_ipc.clone()),
         mdns: MdnsMode::Off,
