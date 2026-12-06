@@ -3,7 +3,7 @@
 Rust engine. npm package with TUI and CLI. Games while you wait. Notifications and accept/decline everywhere.
 
 Date: 2026-12-03. Replaces: `arc-implementation-plan.md`, `arc-implementation-plan-revised.md`, `arc-implementation-plan-open-source.md`.
-Place this file at `docs/ARC-PLAN.md`.
+Place this file at `docs/ARC-PLAN.md`. This is the design; what is built so far is in `docs/STATUS.md`.
 
 ---
 
@@ -126,34 +126,31 @@ Alternative considered: an in-process native addon (napi-rs). It removes IPC but
 
 ### 2.3 Repository layout (monorepo)
 
+What exists today:
+
 ```
 arc/
 ├── crates/
-│   ├── arc-core/          # state machines, scheduler, policy, traits
-│   ├── arc-proto/         # wire messages (postcard), versioning, caps
-│   ├── arc-ipc/           # JSON-RPC schema, generated TS types
-│   ├── arc-transport-iroh/# iroh endpoint, address lookup, path info
-│   ├── arc-plane-blobs/   # DataPlane over iroh-blobs
-│   ├── arc-plane-stripe/  # DataPlane fallback (own protocol)
-│   ├── arc-identity/      # keys, CPace pairing, trust store, keyring
-│   ├── arc-storage/       # redb: contacts, history, resume state, config
-│   ├── arc-fsx/           # path sanitising, atomic publish, preallocation
-│   ├── arc-notify/        # OS notification adapters + policy
-│   ├── arcd/              # daemon binary
-│   └── arc-bench/         # benchmark harness binary
+│   ├── arc-core/           # engine/ (transfer lifecycle), state/ (offers), policy, traits
+│   ├── arc-proto/          # wire messages (postcard), tickets, versioning, caps
+│   ├── arc-ipc/            # JSON-RPC schema/, framing, local sockets, generated TS types
+│   ├── arc-transport-iroh/ # iroh endpoint and control stream; plane/ is the blobs data plane
+│   ├── arc-identity/       # pairing/ (CPace + words), storage/ (key stores), trust
+│   ├── arc-storage/        # redb; store/ is one file per record kind
+│   ├── arc-safety/         # path/ sanitising and publishing, drift, ignore rules, disk, escaping
+│   ├── arc-notify/         # desktop and push notification adapters
+│   ├── arcd/               # daemon: startup, server, pumps, identity/, rpc/
+│   ├── arc-bench/          # benchmark harness binary
+│   └── xtask/              # netns/docker scenario runner
 ├── packages/
-│   ├── arc-share/         # npm root: bin `arc`, launcher, TUI, CLI (TypeScript)
-│   ├── arc-games/         # dino + snake, pure logic + renderer
-│   ├── arc-ipc-client/    # TS IPC client
-│   └── platform/          # generated: @arc-share/arcd-<os>-<cpu>[-libc]
-├── apps/flutter_gui/      # later
-├── infra/relay/           # relay compose + config
-├── xtask/                 # netns/docker scenario runner, release scripts
-├── fuzz/                  # cargo-fuzz targets
-├── docs/                  # ARC-PLAN.md, ADRs, benchmark reports
-├── Dockerfile  Dockerfile.dev  docker-compose.yml  docker-compose.test.yml
+│   └── arc-share/          # npm root: bin `arc`; commands/ is one file per command group
+├── scripts/                # two-daemon end-to-end test, platform package generator
+├── infra/                  # relay compose + config, netlab image
+├── docs/                   # ARC-PLAN.md, STATUS.md, ADRs, benchmark reports
 └── .github/workflows/
 ```
+
+Planned, not created yet: `arc-plane-stripe` (only if Gate G1 requires a fallback data plane), `packages/arc-games`, generated `packages/platform/` (`@arc-share/arcd-<os>-<cpu>[-libc]`), `fuzz/`, `apps/flutter_gui/`.
 
 Contribution areas and labels (from the open-source plan): networking, core, protocol, identity, storage, tui, games, notifications, npm-packaging, testing, benchmark, docs, security, experimental, good-first-issue.
 

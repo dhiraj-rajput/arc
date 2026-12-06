@@ -20,3 +20,12 @@ Before creating any crate, file, module, trait, or abstraction, pass every item 
 ### Testing & Static Checks Gate
 - Use clean descriptive test filenames (e.g., `framing.rs`, `cli.test.ts`) and document the corresponding `docs/ARC-PLAN.md` §10.3 catalog IDs in test comments/names.
 - All changes must pass `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`, `cargo nextest run`, `biome check`, `tsc --noEmit`, `knip`, and `vitest`.
+
+## Working on the code
+
+- Rust: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy -p arcd` (the shipped feature set, without test utilities), `cargo nextest run --workspace`, `cargo deny check`.
+- TypeScript: `bun run biome:check`, `bun run typecheck`, `bun run knip`, `bun run test`, `bun run build`.
+- End to end: `bun run build && cargo build -p arcd && node scripts/e2e-two-daemons.mjs` runs two real daemons and drives them through the CLI. `--big-mib` and `--interrupt-mib` set the test file sizes. Linux only so far.
+- `packages/arc-share/src/generated/ipc.ts` is written by `cargo test -p arc-ipc`. Change the Rust types, run the tests and commit the result; never edit it by hand.
+- Test-only helpers (`arc-core` fakes, the in-memory key store) sit behind the `test-util` feature.
+- Update [docs/STATUS.md](docs/STATUS.md) when a feature starts or stops working end to end. A unit-tested library function that the daemon never calls does not count.
