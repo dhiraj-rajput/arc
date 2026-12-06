@@ -24,6 +24,7 @@ use super::paths::{
     sanitize_safe_rel_path,
 };
 use super::publish::{lock_content, publish_staged_file};
+use super::staging::note_staging_in;
 use crate::error::TransportError;
 
 /// Exports one verified blob from the receive store to `target`, returning its size.
@@ -217,9 +218,11 @@ pub(super) async fn try_recover_or_clean_partial(
             return Ok(None);
         }
 
+        note_staging_in(&out_root);
         let dest_path = out_root.join(resolve_collision(|c| out_root.join(c).exists(), &rel));
         if let Some(parent) = dest_path.parent() {
             ensure_safe_dir_tree(&out_root, parent)?;
+            note_staging_in(parent);
         }
 
         let resumable = ResumableReceiverFile::open_or_create(

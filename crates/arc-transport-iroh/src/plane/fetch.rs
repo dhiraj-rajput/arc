@@ -23,6 +23,7 @@ use super::export::{
 };
 use super::paths::{ensure_abs_dir, prepare_export_staging_path, sanitize_safe_rel_path};
 use super::publish::{lock_content, publish_staged_file};
+use super::staging::StagingSession;
 use crate::error::TransportError;
 use crate::path_telemetry::{TelemetryCache, path_telemetry, record_endpoint_telemetry};
 
@@ -64,6 +65,7 @@ pub(crate) async fn fetch_by_ticket_blobs(
     ticket: Ticket,
     out_dir: PathBuf,
 ) -> Result<FetchResult, TransportError> {
+    let _staging = StagingSession::begin();
     let abs_out_dir = ensure_abs_dir(&out_dir)?;
     let peer_id = iroh::EndpointId::from_bytes(&ticket.endpoint_id)
         .map_err(|e| TransportError::Endpoint(format!("invalid ticket endpoint id: {e}")))?;
@@ -105,6 +107,7 @@ pub(crate) async fn fetch_offer_blobs(
     selection: Option<Vec<usize>>,
     out_dir: PathBuf,
 ) -> Result<FetchResult, TransportError> {
+    let _staging = StagingSession::begin();
     let abs_out_dir = ensure_abs_dir(&out_dir)?;
     let peer_id = iroh::EndpointId::from_bytes(&peer)
         .map_err(|e| TransportError::Endpoint(format!("invalid peer endpoint id: {e}")))?;

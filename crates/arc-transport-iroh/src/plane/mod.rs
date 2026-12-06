@@ -10,6 +10,7 @@ mod fetch;
 mod paths;
 mod publish;
 mod send;
+mod staging;
 
 pub(crate) use fetch::{FetchContext, fetch_by_ticket_blobs, fetch_offer_blobs};
 pub use send::MAX_CONCURRENT_SMALL_IMPORTS;

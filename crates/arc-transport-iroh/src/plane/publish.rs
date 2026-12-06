@@ -10,6 +10,7 @@ use arc_safety::{AtomicReceiverFile, resolve_collision};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use super::paths::{check_writable_space, ensure_safe_dir_tree};
+use super::staging::note_staging_in;
 use crate::error::TransportError;
 
 type ContentKey = (PathBuf, [u8; 32]);
@@ -52,6 +53,7 @@ pub(super) async fn publish_staged_file(
 
         if let Some(parent) = dest_path.parent() {
             ensure_safe_dir_tree(&out_root, parent)?;
+            note_staging_in(parent);
         }
 
         let mut atomic = AtomicReceiverFile::create(

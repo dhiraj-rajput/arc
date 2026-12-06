@@ -162,6 +162,8 @@ check("folder keeps its name and layout", async () => {
   await ok(bob, ["get", sent.ticket, "--out", out]);
   sameFile(a, path.join(out, "photos", "a.txt"));
   sameFile(b, path.join(out, "photos", "sub", "b.bin"));
+  const staging = fs.readdirSync(out, { recursive: true }).filter((p) => p.endsWith(".arc-tmp"));
+  assert(staging.length === 0, `staging folders left behind: ${staging.join(", ")}`);
 });
 
 check("several paths in one send", async () => {

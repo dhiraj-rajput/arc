@@ -10,6 +10,7 @@ use arc_safety::{
 };
 use iroh_blobs::Hash;
 
+use super::staging::note_staging_in;
 use crate::error::TransportError;
 
 pub(super) fn hash_regular_file(path: &Path) -> io::Result<[u8; 32]> {
@@ -86,6 +87,7 @@ pub(super) fn prepare_export_staging_path(
     abs_out_dir: &Path,
     hash: Hash,
 ) -> Result<PathBuf, TransportError> {
+    note_staging_in(abs_out_dir);
     let tmp_dir = abs_out_dir.join(".arc-tmp");
     match fs::symlink_metadata(&tmp_dir) {
         Ok(meta) => {
