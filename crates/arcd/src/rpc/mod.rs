@@ -21,8 +21,8 @@ use arc_ipc::{
     VerifyParams, VerifyResult, check_handshake, write_json_line,
 };
 use arc_notify::{NotificationAction, NotificationPayload, NotificationRouter};
-use arc_proto::{MAX_TOP_NAMES, OfferSummary, Ticket};
-use arc_safety::{apply_quarantine, sanitize_display, sanitize_json_text, scan_sender_path};
+use arc_proto::{OfferSummary, Ticket};
+use arc_safety::{apply_quarantine, sanitize_display, sanitize_json_text};
 use arc_storage::{ArcStore, MAX_HISTORY_ENTRIES};
 use arc_transport_iroh::{IrohTransport, NetworkMode};
 use serde::Serialize;
@@ -50,6 +50,7 @@ use social::{
     handle_pair_start, handle_pair_status, handle_whoami,
 };
 pub use transfer::accept_offer_and_quarantine;
+pub(crate) use transfer::deliver_offer;
 use transfer::{
     handle_cancel, handle_doctor, handle_get, handle_history, handle_pause, handle_recv,
     handle_resume, handle_send, handle_verify,
@@ -395,22 +396,35 @@ fn handle_status(ctx: &DaemonContext, id: JsonRpcId) -> serde_json::Value {
     )
 }
 
+/// A running daemon has one network setup, so per-request flags can only assert it.
 fn validate_mode_flags(
     ctx: &DaemonContext,
     lan_only: Option<bool>,
     force_relay: Option<bool>,
+    relay_url: Option<&str>,
 ) -> Result<(), &'static str> {
     if lan_only == Some(true) && force_relay == Some(true) {
         return Err("cannot combine --lan-only and --force-relay");
     }
     if force_relay == Some(true) && ctx.mode != NetworkMode::ForceRelay {
         return Err(
-            "daemon is not in --force-relay mode; restart `arcd --force-relay` so direct IP transports are disabled",
+            "daemon is not in --force-relay mode; run `arc daemon stop`, then `arc daemon start --force-relay`",
         );
     }
-    if lan_only == Some(true) && ctx.mode == NetworkMode::ForceRelay {
+    if lan_only == Some(true) && ctx.mode != NetworkMode::LanOnly {
         return Err(
-            "daemon is running in --force-relay mode and cannot perform --lan-only transfers",
+            "daemon is not in --lan-only mode; run `arc daemon stop`, then `arc daemon start --lan-only`",
+        );
+    }
+    if let Some(url) = relay_url
+        && !ctx
+            .transport
+            .relay_urls()
+            .iter()
+            .any(|known| known.trim_end_matches('/') == url.trim_end_matches('/'))
+    {
+        return Err(
+            "daemon is not using that relay; run `arc daemon stop`, then `arc daemon start --relay-url <url>`",
         );
     }
     Ok(())

@@ -761,7 +761,7 @@ state: SendState, };
 /**
  * Outcome state of a `"send"` call.
  */
-export type SendState = "completed" | "queued" | "declined";
+export type SendState = "completed" | "queued" | "declined" | "deferred";
 
 /**
  * Result returned by `"shutdown"` / `"stop"` RPC methods.

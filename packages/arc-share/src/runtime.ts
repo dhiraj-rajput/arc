@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createInterface } from "node:readline/promises";
 import type { PlatformInfo } from "./binary.js";
 import type { ConnectOrSpawnOptions, IpcClientOptions } from "./ipc-client.js";
 import type { Handshake, JsonRpcNotification } from "./ipc-types.js";
@@ -52,6 +53,17 @@ export interface CliIo {
   onExit?: ((code: ExitCode) => void) | undefined;
   fetchImpl?: typeof fetch | undefined;
   runInstaller?: RunInstallerFn | undefined;
+  /** Answers interactive questions; defaults to reading from the terminal. */
+  ask?: ((question: string) => Promise<string>) | undefined;
+}
+
+export async function askOnTerminal(question: string): Promise<string> {
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await prompt.question(question);
+  } finally {
+    prompt.close();
+  }
 }
 
 interface ColorDecisionInput {

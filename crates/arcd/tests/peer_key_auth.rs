@@ -123,8 +123,8 @@ async fn e22_wrong_endpoint_key_fails_authentication_cleanly() {
         .await
         .unwrap_err();
     assert!(
-        matches!(send_err, CoreError::Transport(_)),
-        "expected Transport authentication failure, got: {send_err:?}"
+        matches!(&send_err, CoreError::Undelivered { reason, .. } if reason.contains("certificate")),
+        "expected a TLS authentication failure, got: {send_err:?}"
     );
     assert_eq!(recv_daemon.engine.pending_offers(), Vec::new());
 

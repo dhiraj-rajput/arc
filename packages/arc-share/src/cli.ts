@@ -46,7 +46,9 @@ import {
   runUpdateSubcommand,
   runWhoamiCommand,
 } from "./phase4-commands.js";
+import { runReceiveLoop } from "./recv-loop.js";
 import {
+  askOnTerminal,
   type CliIo,
   EXIT_CODES,
   type ExitCode,
@@ -434,6 +436,14 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
       }
 
       if (action === "install" || action === "uninstall") {
+        // The daemon writes the definition. If it was only started for that, stop it again.
+        const startedHere = await probeIpc({ endpoint, env }).then(
+          (probe) => {
+            probe.close();
+            return false;
+          },
+          (err: unknown) => isDaemonNotRunning(err),
+        );
         const client = await connectIpc({
           endpoint,
           env,
@@ -450,6 +460,9 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
               "dry-run": values["dry-run"],
             },
           );
+          if (startedHere) {
+            await stopDaemon(client, version);
+          }
           return code as ExitCode;
         } finally {
           client.close();
@@ -604,6 +617,9 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
               ? `Transfer ${safeId} (${result.state}) ticket=${safeTicket}\n`
               : `Transfer ${safeId} (${result.state})\n`,
           );
+          if (result.state === "deferred") {
+            stdout.write("The peer is offline; the offer is saved and will be retried.\n");
+          }
         }
         return result.state === "declined" ? EXIT_CODES.DECLINED : EXIT_CODES.OK;
       } finally {
@@ -679,6 +695,17 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
       const detach = attachNotificationPrinter(client, stdout, "recv", jsonFlag);
       try {
         await client.handshake(version);
+        // With someone at the terminal, stay open and ask about each offer.
+        if (isTTY && !jsonFlag && (io.ask || process.stdin.isTTY)) {
+          await runReceiveLoop({
+            client,
+            stdout,
+            ask: io.ask ?? askOnTerminal,
+            outDir: params.outDir,
+            auto: Boolean(values.auto),
+          });
+          return EXIT_CODES.OK;
+        }
         const result = await client.call<RecvResult, RecvParams>("recv", params, NO_TIMEOUT);
         if (jsonFlag) {
           writeNdjson(stdout, { type: "result", command: "recv", ok: true, ...result });

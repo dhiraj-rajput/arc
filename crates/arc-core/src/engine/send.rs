@@ -121,28 +121,64 @@ where
 
         match self
             .transport
-            .send_wire(peer, WireMessage::Offer(summary), lan_only)
+            .send_wire(peer, WireMessage::Offer(summary.clone()), lan_only)
             .await
         {
             Ok(()) => {
-                let _ = self.transition_offer(&id, OfferState::Delivered);
-                self.events.emit(CoreEvent::OfferStateChanged {
-                    offer_id: id,
-                    state: OfferState::Delivered.label(),
-                    reason: None,
-                });
+                self.mark_offer_delivered(&id);
                 Ok(SendOutcome {
                     transfer_id,
                     ticket: None,
                     state: SendOutcomeState::Queued,
                 })
             }
-            Err(err) => {
-                self.fail_offer(&id, &err.to_string());
-                self.fail_transfer_state(&transfer_id);
-                Err(err)
-            }
+            // The offer stays queued: the caller retries it or calls `abandon_offer`.
+            Err(err) => Err(CoreError::Undelivered {
+                offer: Box::new(summary),
+                reason: sanitize_display(&err.to_string(), DISPLAY_WIDTH_CAP),
+            }),
         }
+    }
+
+    /// Tracks an offer that is about to be (re)delivered to `peer`, for example one reloaded
+    /// from the outbox. Returns `false` if the offer already finished.
+    pub fn queue_outbound(&self, peer: EndpointId, summary: &OfferSummary) -> bool {
+        let now = self.clock.now_unix();
+        let transfer_id = encode_hex(&summary.offer_id);
+        let mut guard = self.lock_state();
+        if !guard.offers.queue_outbound(peer, summary.clone(), now) {
+            return false;
+        }
+        guard
+            .transfers
+            .entry(transfer_id.clone())
+            .or_insert_with(|| {
+                let mut tracked = TrackedTransfer::new(transfer_id, summary.total_bytes, now);
+                tracked.state = TransferLifecycle::Queued;
+                tracked
+            });
+        true
+    }
+
+    /// Records that the peer received a queued offer.
+    pub fn mark_offer_delivered(&self, offer_id: &OfferId) {
+        // The peer may already have answered, in which case there is nothing to record.
+        if self
+            .transition_offer(offer_id, OfferState::Delivered)
+            .is_ok()
+        {
+            self.events.emit(CoreEvent::OfferStateChanged {
+                offer_id: *offer_id,
+                state: OfferState::Delivered.label(),
+                reason: None,
+            });
+        }
+    }
+
+    /// Gives up on an offer that could not be delivered and will not be retried.
+    pub fn abandon_offer(&self, offer_id: &OfferId, reason: &str) {
+        self.fail_offer(offer_id, reason);
+        self.fail_transfer_state(&encode_hex(offer_id));
     }
 
     pub(super) fn create_share_ticket(

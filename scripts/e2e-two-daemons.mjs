@@ -267,6 +267,27 @@ check("cancelling a pending offer removes it", async () => {
   assert((await ok(bob, ["offers", "ls"])).offers.length === 0, "offer still pending");
 });
 
+check("an offer to an offline contact is delivered later", async () => {
+  assert(bobContact, "skipped: pairing failed");
+  await ok(bob, ["daemon", "stop"]);
+  const src = write(path.join(alice.work, "later.txt"), "sent while you were away");
+  const sent = await ok(alice, ["send", "later.txt", "--to", bobContact], { timeoutMs: 60_000 });
+  assert(sent.state === "deferred", `state ${sent.state}`);
+  // The retry has to survive a restart of the sender too.
+  await ok(alice, ["daemon", "stop"]);
+  await ok(bob, ["daemon", "start", "--lan-only"]);
+  await ok(alice, ["daemon", "start", "--lan-only"]);
+  let offer;
+  for (let i = 0; i < 90 && !offer; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    offer = (await ok(bob, ["offers", "ls"])).offers.find((o) => o.offerId === sent.transferId);
+  }
+  assert(offer, "offer never arrived");
+  const out = path.join(bob.work, "inbox-later");
+  await ok(bob, ["offers", "accept", offer.offerId, "--out", out]);
+  sameFile(src, path.join(out, "later.txt"));
+});
+
 check("daemons stop", async () => {
   await ok(alice, ["daemon", "stop"]);
   await ok(bob, ["daemon", "stop"]);

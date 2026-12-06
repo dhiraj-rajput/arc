@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use arc_core::{
-    ArcEngine, Clock, Fs, OfferAction, PolicyDecision, RealFs, SystemClock, encode_hex,
+    ArcEngine, Clock, Fs, OfferAction, OutboxItem, PolicyDecision, RealFs, SystemClock, encode_hex,
 };
 use arc_ipc::{InstanceLock, LocalIpcListener, resolve_ipc_endpoint};
 use arc_notify::{DesktopNotifier, NotificationPayload, NotificationRouter, TerminalBellNotifier};
@@ -29,7 +29,9 @@ use crate::cli::CliOptions;
 use crate::env::{enforce_root_and_dir_policy, resolve_data_dir, resolve_default_downloads_dir};
 use crate::events::DaemonEventSink;
 use crate::identity::DaemonIdentityManager;
-use crate::rpc::{DaemonContext, DaemonEngine, accept_offer_and_quarantine, handle_connection};
+use crate::rpc::{
+    DaemonContext, DaemonEngine, accept_offer_and_quarantine, deliver_offer, handle_connection,
+};
 
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const TMP_JANITOR_MAX_AGE_SECS: u64 = 86_400;
@@ -502,6 +504,27 @@ async fn handle_inbound_offer(
     }
 }
 
+/// Delivers one saved offer, or schedules its next attempt.
+async fn retry_outbox_item(ctx: &Arc<DaemonContext>, item: &OutboxItem, now_unix: u64) {
+    let offer_id = item.summary.offer_id;
+    if ctx
+        .engine
+        .offer_state(&offer_id)
+        .is_some_and(|state| state.is_terminal())
+    {
+        ctx.identity.mark_outbox_delivered(&ctx.store, &offer_id);
+        return;
+    }
+    for endpoint in &item.target_endpoints {
+        if deliver_offer(ctx, *endpoint, &item.summary).await {
+            ctx.identity.mark_outbox_delivered(&ctx.store, &offer_id);
+            return;
+        }
+    }
+    ctx.identity
+        .mark_outbox_retry_failed(&ctx.store, &offer_id, now_unix);
+}
+
 fn spawn_outbox_pump(ctx: &Arc<DaemonContext>, shutdown_notify: &Arc<Notify>) -> JoinHandle<()> {
     let outbox_ctx = Arc::clone(ctx);
     let outbox_shutdown = Arc::clone(shutdown_notify);
@@ -519,28 +542,7 @@ fn spawn_outbox_pump(ctx: &Arc<DaemonContext>, shutdown_notify: &Arc<Notify>) ->
                     let now_unix = SystemClock.now_unix();
                     let due = outbox_ctx.identity.due_outbox_items(now_unix);
                     for item in due {
-                        let mut delivered = false;
-                        for ep in &item.target_endpoints {
-                            if outbox_ctx
-                                .transport
-                                .send_wire_direct(*ep, WireMessage::Offer(item.summary.clone()))
-                                .await
-                                .is_ok()
-                            {
-                                outbox_ctx
-                                    .identity
-                                    .mark_outbox_delivered(&outbox_ctx.store, &item.summary.offer_id);
-                                delivered = true;
-                                break;
-                            }
-                        }
-                        if !delivered {
-                            outbox_ctx.identity.mark_outbox_retry_failed(
-                                &outbox_ctx.store,
-                                &item.summary.offer_id,
-                                now_unix,
-                            );
-                        }
+                        retry_outbox_item(&outbox_ctx, &item, now_unix).await;
                     }
                 }
                 () = &mut notified => break,

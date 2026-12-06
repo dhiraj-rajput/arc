@@ -407,7 +407,7 @@ async fn verify_revocation_and_service(
         Some(
             serde_json::to_value(DaemonServiceParams {
                 config_root: Some(cfg_root.to_string_lossy().into_owned()),
-                dry_run: Some(true),
+                dry_run: Some(false),
             })
             .unwrap(),
         ),
@@ -424,7 +424,7 @@ async fn verify_revocation_and_service(
         Some(
             serde_json::to_value(DaemonServiceParams {
                 config_root: Some(cfg_root.to_string_lossy().into_owned()),
-                dry_run: Some(true),
+                dry_run: Some(false),
             })
             .unwrap(),
         ),

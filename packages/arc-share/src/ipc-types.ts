@@ -64,7 +64,7 @@ export interface SendParams {
 export interface SendResult {
   transferId: string;
   ticket?: string | undefined;
-  state: "completed" | "queued" | "declined";
+  state: "completed" | "queued" | "declined" | "deferred";
 }
 
 export interface GetParams {
@@ -274,7 +274,7 @@ export interface ContactRevokeResult {
   abortedTransfers: number;
 }
 
-interface OfferItem {
+export interface OfferItem {
   offerId: string;
   fromLabel: string;
   fromEndpoint: string;

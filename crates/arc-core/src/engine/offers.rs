@@ -355,6 +355,7 @@ where
     pub async fn cancel_offer(&self, offer_id: OfferId) -> Result<(), CoreError> {
         let now = self.clock.now_unix();
         let transfer_id = encode_hex(&offer_id);
+        let never_delivered = matches!(self.offer_state(&offer_id), Some(OfferState::Queued));
         let record = {
             let mut guard = self.lock_state();
             let rec = guard
@@ -373,9 +374,12 @@ where
             reason: None,
         });
 
-        self.transport
+        let sent = self
+            .transport
             .send_wire(record.peer, WireMessage::Cancel { offer_id }, false)
-            .await
+            .await;
+        // A peer that never received the offer does not need to hear about the cancellation.
+        if never_delivered { Ok(()) } else { sent }
     }
 
     /// Processes an incoming control-plane [`WireMessage`] from `from`.

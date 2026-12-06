@@ -47,6 +47,8 @@ pub enum SendState {
     Queued,
     /// Offer declined by peer.
     Declined,
+    /// Peer offline; the offer is saved and delivery will be retried.
+    Deferred,
 }
 
 /// Result returned by the `"send"` RPC method.

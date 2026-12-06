@@ -384,6 +384,36 @@ impl PendingOfferStore {
         Ok(())
     }
 
+    /// Registers (or retargets) an outbound offer awaiting delivery to `peer`.
+    /// Returns `false` if the offer already finished.
+    pub fn queue_outbound(
+        &mut self,
+        peer: EndpointId,
+        summary: OfferSummary,
+        now_unix: u64,
+    ) -> bool {
+        let offer_id = summary.offer_id;
+        if self
+            .records
+            .get(&offer_id)
+            .is_some_and(|rec| rec.state.is_terminal())
+        {
+            return false;
+        }
+        self.records.insert(
+            offer_id,
+            OfferRecord {
+                peer,
+                direction: OfferDirection::Outbound,
+                summary,
+                state: OfferState::Queued,
+                created_at_unix: now_unix,
+                updated_at_unix: now_unix,
+            },
+        );
+        true
+    }
+
     /// Transitions an existing offer to `next`, checking expiry on non-terminal transitions.
     pub fn transition(
         &mut self,

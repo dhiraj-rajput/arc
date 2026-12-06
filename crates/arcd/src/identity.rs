@@ -870,6 +870,13 @@ impl DaemonIdentityManager {
         guard.outbox.due_items(now_unix)
     }
 
+    /// Drops a saved retry. Returns `true` if one existed.
+    #[must_use]
+    pub fn cancel_outbox(&self, store: &ArcStore, offer_id: &OfferId) -> bool {
+        let mut guard = self.lock();
+        guard.outbox.remove(offer_id, Some(store)).unwrap_or(false)
+    }
+
     /// Marks an outbox item as delivered (`H01`).
     pub fn mark_outbox_delivered(&self, store: &ArcStore, offer_id: &OfferId) {
         let mut guard = self.lock();

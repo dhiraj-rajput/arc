@@ -97,6 +97,15 @@ pub enum CoreError {
     #[error("transport error: {0}")]
     Transport(String),
 
+    /// The offer is staged and ready, but the peer could not be reached.
+    #[error("offer could not be delivered: {reason}")]
+    Undelivered {
+        /// The staged offer, ready to be delivered later.
+        offer: Box<arc_proto::OfferSummary>,
+        /// Why delivery failed.
+        reason: String,
+    },
+
     /// Data-plane transfer failure.
     #[error("data plane error: {0}")]
     DataPlane(String),

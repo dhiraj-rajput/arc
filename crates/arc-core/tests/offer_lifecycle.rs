@@ -158,3 +158,42 @@ async fn cancelling_a_pending_offer_tells_the_peer() {
     drop((sender, store));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn an_undelivered_offer_can_be_delivered_later() {
+    let (sender, receiver) = pair();
+    sender
+        .transport()
+        .set_send_failure(Some("peer offline".to_owned()));
+    let err = sender
+        .send(
+            &[PathBuf::from("/share/file.bin")],
+            Some(receiver.endpoint_id()),
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+    let CoreError::Undelivered { offer, .. } = err else {
+        panic!("expected an undelivered offer, got {err}");
+    };
+    assert_ne!(offer.root_hash, [0u8; 32]);
+
+    assert!(sender.queue_outbound(receiver.endpoint_id(), &offer));
+    sender.mark_offer_delivered(&offer.offer_id);
+    receiver
+        .receive_offer(sender.endpoint_id(), (*offer).clone())
+        .unwrap();
+    receiver
+        .accept_offer(offer.offer_id, None, &PathBuf::from("/recv"))
+        .await
+        .unwrap();
+    let report = receiver.transport().sent_wires().pop().unwrap().message;
+    sender
+        .handle_wire_message(receiver.endpoint_id(), report)
+        .unwrap();
+    assert_eq!(
+        sender.offer_state(&offer.offer_id),
+        Some(OfferState::Complete)
+    );
+}

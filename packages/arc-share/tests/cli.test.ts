@@ -820,4 +820,37 @@ describe("Phase 3: --force-relay, --relay-url, doctor --peer, and route.changed 
     expect((await run(["offers", "decline"])).code).toBe(EXIT_CODES.USAGE);
     expect((await run(["offers", "bogus"])).code).toBe(EXIT_CODES.USAGE);
   });
+
+  it("recv at a terminal asks about each offer until the user quits", async () => {
+    const calls: string[] = [];
+    const offer = (offerId: string) => ({
+      offerId,
+      fromLabel: "@bob",
+      fromEndpoint: "cc".repeat(32),
+      fileCount: 1,
+      totalBytes: 5,
+      topNames: ["a.txt"],
+      state: "pending",
+      expiresAtUnix: 0,
+    });
+    const fakeIpc = createFakeIpc({
+      call: async (method) => {
+        calls.push(method);
+        return method === "offers.list" ? { offers: [offer("first"), offer("second")] } : {};
+      },
+    });
+    const answers = ["y", "q"];
+    const out = createCaptureStream();
+    const code = await runCli(["recv"], {
+      stdout: out.stream,
+      stderr: createCaptureStream().stream,
+      isTTY: true,
+      env: { ARC_NO_UPDATE_NOTIFIER: "1" },
+      connectIpc: async () => fakeIpc,
+      ask: async () => answers.shift() ?? "q",
+    });
+    expect(code).toBe(EXIT_CODES.OK);
+    expect(calls).toEqual(["offers.list", "offers.accept"]);
+    expect(out.text()).toContain("Received.");
+  });
 });

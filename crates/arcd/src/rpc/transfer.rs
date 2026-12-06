@@ -1,18 +1,20 @@
 //! Transfer RPC handlers: doctor, send, get, recv, verify, history, pause and resume.
 
+use arc_proto::WireMessage;
+
 use super::core_error_response;
 use super::{
     Arc, Clock, DISPLAY_WIDTH_CAP, DaemonContext, DoctorCheck, DoctorCheckStatus, DoctorParams,
     DoctorResult, EventSink, GetParams, GetResult, HistoryEntry, HistoryParams, HistoryRecord,
     HistoryResult, HistoryStatus, JsonRpcId, MAX_HISTORY_ENTRIES, MAX_RPC_ERROR_WIDTH,
-    MAX_RPC_PATH_WIDTH, MAX_TOP_NAMES, NetworkMode, NotificationAction, NotificationPayload,
-    OfferId, OfferSummary, Ordering, OutboxItem, PathBuf, ProbeStatus, RPC_INTERNAL_ERROR,
+    MAX_RPC_PATH_WIDTH, NetworkMode, NotificationAction, NotificationPayload, OfferId,
+    OfferSummary, Ordering, OutboxItem, PathBuf, ProbeStatus, RPC_INTERNAL_ERROR,
     RPC_INVALID_PARAMS, RecvParams, RecvResult, SendOutcomeState, SendParams, SendResult,
     SendState, SystemClock, Ticket, TransferControlParams, TransferControlResult, VerifyParams,
     VerifyResult, apply_quarantine, encode_hex, err_response, ok_response, parse_endpoint_id,
-    resolve_default_downloads_dir, sanitize_display, sanitize_json_text, scan_sender_path,
-    validate_mode_flags, warn,
+    resolve_default_downloads_dir, sanitize_display, sanitize_json_text, validate_mode_flags, warn,
 };
+use crate::identity::{ResolvedTarget, parse_hex_16};
 
 pub(super) async fn handle_doctor(
     ctx: &DaemonContext,
@@ -81,6 +83,14 @@ pub(super) async fn handle_send(
         }
     };
 
+    if parsed.approve == Some(true) {
+        return err_response(
+            Some(id),
+            RPC_INVALID_PARAMS,
+            "--approve is not implemented yet; send without it",
+        );
+    }
+
     let resolved_target = match parsed.to.as_deref() {
         Some(raw) => match ctx.identity.resolve_send_target(raw) {
             Ok(target) => Some(target),
@@ -92,14 +102,18 @@ pub(super) async fn handle_send(
         .as_ref()
         .and_then(|t| t.endpoints.first().copied());
 
-    if let Err(msg) = validate_mode_flags(ctx, parsed.lan_only, parsed.force_relay) {
+    if let Err(msg) = validate_mode_flags(
+        ctx,
+        parsed.lan_only,
+        parsed.force_relay,
+        parsed.relay_url.as_deref(),
+    ) {
         return err_response(Some(id), RPC_INVALID_PARAMS, msg);
     }
 
     let paths: Vec<PathBuf> = parsed.paths.into_iter().map(PathBuf::from).collect();
     let lan_only = parsed.lan_only.unwrap_or(ctx.mode == NetworkMode::LanOnly);
     let _guard = ctx.enter_transfer();
-    let _ = parsed.approve;
 
     match ctx
         .engine
@@ -134,23 +148,81 @@ pub(super) async fn handle_send(
                 },
             )
         }
+        Err(arc_core::CoreError::Undelivered { offer, reason }) => match resolved_target {
+            Some(target) => deliver_or_defer(ctx, id, &target, &paths, *offer, reason).await,
+            None => core_error_response(id, &arc_core::CoreError::Transport(reason)),
+        },
+        Err(err) => core_error_response(id, &err),
+    }
+}
+
+/// Tries a contact's other devices, then saves the offer for retry. A raw endpoint ID has no
+/// contact to retry for, so it fails.
+async fn deliver_or_defer(
+    ctx: &DaemonContext,
+    id: JsonRpcId,
+    target: &ResolvedTarget,
+    paths: &[PathBuf],
+    offer: OfferSummary,
+    reason: String,
+) -> serde_json::Value {
+    let offer_id = offer.offer_id;
+    let sent = |state| {
+        ok_response(
+            id.clone(),
+            SendResult {
+                transfer_id: encode_hex(&offer_id),
+                ticket: None,
+                state,
+            },
+        )
+    };
+    for endpoint in target.endpoints.iter().skip(1) {
+        if deliver_offer(ctx, *endpoint, &offer).await {
+            return sent(SendState::Queued);
+        }
+    }
+    let Some(to_identity) = target.identity_pub else {
+        ctx.engine.abandon_offer(&offer_id, &reason);
+        return core_error_response(id, &arc_core::CoreError::Transport(reason));
+    };
+    let now = SystemClock.now_unix();
+    let item = OutboxItem {
+        to_identity,
+        target_endpoints: target.endpoints.clone(),
+        source_paths: paths.to_vec(),
+        summary: offer,
+        attempts: 1,
+        next_retry_unix: now.saturating_add(1),
+        created_at_unix: now,
+    };
+    match ctx.identity.enqueue_outbox(&ctx.store, item) {
+        Ok(()) => sent(SendState::Deferred),
         Err(err) => {
-            if let Some(target) = resolved_target
-                && let Some(id_pub) = target.identity_pub
-                && !lan_only
-                && let Ok(queued) = queue_offline_contact_offer(
-                    ctx,
-                    id_pub,
-                    target.endpoints,
-                    &paths,
-                    parsed.note.as_deref(),
-                )
-            {
-                return ok_response(id, queued);
-            }
+            ctx.engine.abandon_offer(&offer_id, &err.to_string());
             core_error_response(id, &err)
         }
     }
+}
+
+/// Sends a queued offer to one endpoint and records the delivery.
+pub(crate) async fn deliver_offer(
+    ctx: &DaemonContext,
+    endpoint: arc_core::EndpointId,
+    offer: &OfferSummary,
+) -> bool {
+    if !ctx.engine.queue_outbound(endpoint, offer) {
+        return false;
+    }
+    let delivered = ctx
+        .transport
+        .send_wire_direct(endpoint, WireMessage::Offer(offer.clone()))
+        .await
+        .is_ok();
+    if delivered {
+        ctx.engine.mark_offer_delivered(&offer.offer_id);
+    }
+    delivered
 }
 
 /// Records ticket shares. Offers to a peer are recorded by the engine once the peer answers.
@@ -204,7 +276,12 @@ pub(super) async fn handle_get(
         }
     };
 
-    if let Err(msg) = validate_mode_flags(ctx, parsed.lan_only, parsed.force_relay) {
+    if let Err(msg) = validate_mode_flags(
+        ctx,
+        parsed.lan_only,
+        parsed.force_relay,
+        parsed.relay_url.as_deref(),
+    ) {
         return err_response(Some(id), RPC_INVALID_PARAMS, msg);
     }
 
@@ -491,12 +568,23 @@ pub(super) async fn handle_cancel(
         return err_response(Some(id), RPC_INVALID_PARAMS, "transferId must not be empty");
     }
 
-    match ctx.engine.cancel(parsed.transfer_id.trim()).await {
+    let transfer_id = parsed.transfer_id.trim();
+    let unsent = parse_hex_16(transfer_id)
+        .is_ok_and(|offer_id| ctx.identity.cancel_outbox(&ctx.store, &offer_id));
+    match ctx.engine.cancel(transfer_id).await {
         Ok(snap) => ok_response(
             id,
             TransferControlResult {
                 transfer_id: snap.transfer_id,
                 state: snap.state,
+            },
+        ),
+        // Saved before the last restart and never delivered: removing it was the cancellation.
+        Err(arc_core::CoreError::TransferNotFound { .. }) if unsent => ok_response(
+            id,
+            TransferControlResult {
+                transfer_id: transfer_id.to_owned(),
+                state: "cancelled".to_owned(),
             },
         ),
         Err(err) => core_error_response(id, &err),
@@ -563,64 +651,6 @@ pub(super) fn handle_resume(
         ),
         Err(err) => core_error_response(id, &err),
     }
-}
-
-pub(super) fn queue_offline_contact_offer(
-    ctx: &DaemonContext,
-    to_identity: [u8; 32],
-    endpoints: Vec<arc_core::EndpointId>,
-    paths: &[PathBuf],
-    note: Option<&str>,
-) -> anyhow::Result<SendResult> {
-    let mut scanned = Vec::new();
-    for p in paths {
-        scanned.extend(scan_sender_path(p)?);
-    }
-    let regular: Vec<_> = scanned.into_iter().filter(|e| !e.is_dir).collect();
-    if regular.is_empty() {
-        anyhow::bail!("empty selection");
-    }
-    let total_bytes: u64 = regular.iter().map(|e| e.size).sum();
-    let file_count = u64::try_from(regular.len()).unwrap_or(u64::MAX);
-    let top_names: Vec<String> = regular
-        .iter()
-        .take(MAX_TOP_NAMES)
-        .map(|e| sanitize_display(&e.rel_path.to_string_lossy(), DISPLAY_WIDTH_CAP))
-        .collect();
-
-    let now = SystemClock.now_unix();
-    let mut offer_id = [0u8; 16];
-    offer_id[..8].copy_from_slice(&now.to_be_bytes());
-    offer_id[8..].copy_from_slice(&to_identity[..8]);
-
-    let summary = OfferSummary {
-        offer_id,
-        root_hash: [0u8; 32],
-        file_count,
-        total_bytes,
-        top_names,
-        note: note.map(|n| sanitize_display(n, 256)),
-        expires_at_unix: now.saturating_add(arc_core::OUTBOX_DEFAULT_TTL_SECS),
-    };
-    let transfer_id = encode_hex(&offer_id);
-    ctx.identity.enqueue_outbox(
-        &ctx.store,
-        OutboxItem {
-            to_identity,
-            target_endpoints: endpoints,
-            source_paths: paths.to_vec(),
-            summary,
-            attempts: 1,
-            next_retry_unix: now.saturating_add(1),
-            created_at_unix: now,
-        },
-    )?;
-
-    Ok(SendResult {
-        transfer_id,
-        ticket: None,
-        state: SendState::Queued,
-    })
 }
 
 /// Marks every file published by the newest history record of `transfer_id` (`C19`).

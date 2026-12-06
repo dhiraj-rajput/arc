@@ -10,7 +10,7 @@ use arc_safety::SafetyError;
 pub(super) fn rpc_code(err: &CoreError) -> i32 {
     match err {
         CoreError::Declined { .. } => RPC_DECLINED,
-        CoreError::Transport(_) => RPC_UNREACHABLE,
+        CoreError::Transport(_) | CoreError::Undelivered { .. } => RPC_UNREACHABLE,
         CoreError::IntegrityMismatch { .. }
         | CoreError::SizeMismatch { .. }
         | CoreError::Safety(SafetyError::HashMismatch { .. } | SafetyError::SizeMismatch { .. }) => {
