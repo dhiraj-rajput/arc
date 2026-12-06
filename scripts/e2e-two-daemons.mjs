@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end check: two isolated `arcd` daemons (alice and bob) driven only through the `arc` CLI.
 //
-// Usage: ARC_DAEMON_BIN=/path/to/arcd node scripts/e2e-two-daemons.mjs [--big-mib 1024]
+// Usage: ARC_DAEMON_BIN=/path/to/arcd node scripts/e2e-two-daemons.mjs [--big-mib 1024] [--interrupt-mib 512]
 // Requires `bun run build` first. Exits 1 if any check fails.
 
 import { spawn } from "node:child_process";
@@ -12,7 +12,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-const { values: opts } = parseArgs({ options: { "big-mib": { type: "string", default: "256" } } });
+const { values: opts } = parseArgs({
+  options: {
+    "big-mib": { type: "string", default: "256" },
+    "interrupt-mib": { type: "string", default: "512" },
+  },
+});
 const cli = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../packages/arc-share/dist/cli.js",
@@ -94,11 +99,30 @@ function assert(condition, message) {
   }
 }
 
-const sha = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+function sha(file) {
+  // Read in pieces: test files can be larger than a Node buffer.
+  const hash = createHash("sha256");
+  const chunk = Buffer.alloc(1 << 22);
+  const fd = fs.openSync(file, "r");
+  for (let n = fs.readSync(fd, chunk); n > 0; n = fs.readSync(fd, chunk)) {
+    hash.update(chunk.subarray(0, n));
+  }
+  fs.closeSync(fd);
+  return hash.digest("hex");
+}
 
 function write(file, bytes) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, bytes);
+  return file;
+}
+
+function writeRandom(file, mib) {
+  const fd = fs.openSync(file, "w");
+  for (let i = 0; i < mib; i += 1) {
+    fs.writeSync(fd, randomBytes(1 << 20));
+  }
+  fs.closeSync(fd);
   return file;
 }
 
@@ -152,12 +176,7 @@ check("several paths in one send", async () => {
 
 check("large file transfers and verifies", async () => {
   const mib = Number(opts["big-mib"]);
-  const src = path.join(alice.work, "big.bin");
-  const fd = fs.openSync(src, "w");
-  for (let i = 0; i < mib; i += 1) {
-    fs.writeSync(fd, randomBytes(1 << 20));
-  }
-  fs.closeSync(fd);
+  const src = writeRandom(path.join(alice.work, "big.bin"), mib);
   const sent = await ok(alice, ["send", src, "--lan-only"], { timeoutMs: 600_000 });
   const out = path.join(bob.work, "inbox-big");
   await ok(bob, ["get", sent.ticket, "--out", out], { timeoutMs: 600_000 });
@@ -288,9 +307,90 @@ check("an offer to an offline contact is delivered later", async () => {
   sameFile(src, path.join(out, "later.txt"));
 });
 
-check("daemons stop", async () => {
-  await ok(alice, ["daemon", "stop"]);
-  await ok(bob, ["daemon", "stop"]);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Shares a fresh file of `--interrupt-mib` and returns what is needed to interrupt its download. */
+async function startInterruptibleGet(name) {
+  const src = writeRandom(path.join(alice.work, `${name}.bin`), Number(opts["interrupt-mib"]));
+  const sent = await ok(alice, ["send", src, "--lan-only"], { timeoutMs: 600_000 });
+  const out = path.join(bob.work, `inbox-${name}`);
+  const getArgs = ["get", sent.ticket, "--out", out];
+  // A ticket download is tracked under the first 16 bytes of its root hash.
+  const transferId = sent.ticket.slice("arc1_".length + 64, "arc1_".length + 96);
+  const download = arc(bob, getArgs, { timeoutMs: 600_000 });
+  return { src, getArgs, transferId, download, received: path.join(out, `${name}.bin`) };
+}
+
+/** Repeats a control command until the download it targets is running. */
+async function onceRunning(args) {
+  let last;
+  for (let i = 0; i < 200; i += 1) {
+    last = await arc(bob, args);
+    if (last.code === 0) {
+      return last.result;
+    }
+    await sleep(50);
+  }
+  throw new Error(`arc ${args.join(" ")} never succeeded: ${last.result.message}`);
+}
+
+const stillRunning = async (promise, ms) =>
+  (await Promise.race([promise.then(() => false), sleep(ms).then(() => true)])) === true;
+
+check("a running download pauses and resumes", async () => {
+  const run = await startInterruptibleGet("paused");
+  const paused = await onceRunning(["pause", run.transferId]);
+  assert(paused.state === "paused", `state ${paused.state}`);
+  assert(await stillRunning(run.download, 5_000), "download finished although paused");
+  assert(!fs.existsSync(run.received), "file published while paused");
+  await ok(bob, ["resume", run.transferId]);
+  const done = await run.download;
+  assert(done.code === 0, `get exited ${done.code}: ${done.result.message}`);
+  sameFile(run.src, run.received);
+});
+
+check("a running download can be cancelled", async () => {
+  const run = await startInterruptibleGet("cancelled");
+  await onceRunning(["cancel", run.transferId]);
+  const done = await run.download;
+  assert(done.code === 6, `expected exit 6, got ${done.code}: ${done.result.message}`);
+  assert(!fs.existsSync(run.received), "cancelled download was published");
+});
+
+check("a download survives kill -9 of the receiving daemon", async () => {
+  const run = await startInterruptibleGet("killed");
+  const { pid } = await ok(bob, ["daemon", "status"]);
+  await onceRunning(["pause", run.transferId]);
+  process.kill(pid, "SIGKILL");
+  const interrupted = await run.download;
+  assert(interrupted.code !== 0, "get succeeded although the daemon was killed");
+  assert(!fs.existsSync(run.received), "partial file published");
+  await ok(bob, ["daemon", "start", "--lan-only"]);
+  await ok(bob, run.getArgs, { timeoutMs: 600_000 });
+  sameFile(run.src, run.received);
+});
+
+const isAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+check("daemons stop and leave nothing behind", async () => {
+  for (const user of [alice, bob]) {
+    const { pid } = await ok(user, ["daemon", "status"]);
+    await ok(user, ["daemon", "stop"]);
+    for (let i = 0; i < 50 && isAlive(pid); i += 1) {
+      await sleep(100);
+    }
+    assert(!isAlive(pid), `${user.name}: arcd ${pid} still running`);
+    if (process.platform !== "win32") {
+      assert(!fs.existsSync(user.env.ARC_IPC_PATH), `${user.name}: socket left behind`);
+    }
+  }
 });
 
 let failed = 0;
