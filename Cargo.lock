@@ -216,13 +216,11 @@ dependencies = [
 name = "arc-ipc"
 version = "0.1.0"
 dependencies = [
- "arc-core",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "ts-rs",
  "windows-sys 0.61.2",
 ]
@@ -237,7 +235,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
