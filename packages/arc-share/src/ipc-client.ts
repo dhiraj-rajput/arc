@@ -123,6 +123,9 @@ export interface ConnectOrSpawnOptions extends IpcClientOptions {
   spawnDaemon?: ((binPath: string, args: string[], env: NodeJS.ProcessEnv) => void) | undefined;
 }
 
+/** Printed by `arcd` when another instance already holds the data directory. */
+const DAEMON_LOCKED_MESSAGE = "daemon already running";
+
 export class IpcClient {
   private readonly socket: net.Socket;
   private readonly maxLineBytes: number;
@@ -245,8 +248,9 @@ export class IpcClient {
         } catch (retryErr) {
           lastError = retryErr;
         }
+        // Losing the instance lock means another daemon is still starting: keep waiting for it.
         const failure = spawned?.failure();
-        if (failure) {
+        if (failure && !failure.includes(DAEMON_LOCKED_MESSAGE)) {
           throw new IpcError("CONNECTION_FAILED", failure);
         }
       }

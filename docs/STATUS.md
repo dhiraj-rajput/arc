@@ -28,21 +28,22 @@ A feature counts only when the daemon actually uses it. Passing unit tests on an
 | `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu` | Cross-compiled on Linux | Clean |
 | `cargo nextest run --workspace` | Linux | 154 of 154 pass |
 | `cargo deny check` | Linux | Pass |
-| biome, `tsc`, knip, vitest | Windows | Clean; 40 of 40 tests pass |
+| biome, `tsc`, knip, vitest | Windows | Clean; 41 of 41 tests pass |
 | `scripts/e2e-two-daemons.mjs`: two real daemons driven through the CLI | Linux, one machine, LAN-only mode | 21 of 21 pass |
-| The same script with a release `x86_64-pc-windows-gnu` daemon | Native Windows 11, one machine, LAN-only mode | 21 of 21 pass (run before the two fixes below) |
+| The same script with a release `x86_64-pc-windows-gnu` daemon | Native Windows 11, one machine, LAN-only mode | 21 of 21 pass (run before the fixes below) |
 | Windows daemon with spaces in its data and file paths; `daemon install --dry-run` | Native Windows 11, hybrid mode | Pass |
 | 50 MiB file, Codespace to WSL | Two networks, through a public relay | Received file matches (SHA-256); about 120 KB/s, with the relay reporting that it was throttling |
 | 5 MiB file and a nested folder, native Windows to Codespace | Two networks, through a public relay | Received files match (SHA-256); the 5 MiB file took 42 s |
+| 5 MiB file and a nested folder, Codespace to native Windows and to WSL, with the fixed builds | Two networks, through a public relay | Received files match (SHA-256), empty subfolder kept, no staging folders left; about 43 s for 5 MiB |
 
-Testing between machines found two bugs, both fixed:
+Testing between machines found three bugs, all fixed:
 
-- Downloads allowed only one second to connect, so transfers between Windows and the Codespace failed in both directions. Confirmed fixed with the Codespace as receiver.
-- Empty `.arc-tmp` folders stayed in the destination. Covered by the end-to-end script on Linux.
+- Downloads allowed only one second to connect, so transfers between Windows and the Codespace failed in both directions. Confirmed fixed in both directions.
+- Empty `.arc-tmp` folders stayed in the destination. Covered by the end-to-end script and seen fixed on Windows and WSL.
+- A command run while the daemon was still starting failed with "daemon already running". The CLI now waits.
 
 **Not tested yet:**
 
-- A Windows or WSL machine receiving over the internet with the fixed build.
 - A direct (hole-punched) connection between two networks; pairing and offers across the internet.
 - Rust unit and integration tests on native Windows; they are only linted there.
 - The Windows Credential Manager key store (test runs used the development keyfile) and a real service install.

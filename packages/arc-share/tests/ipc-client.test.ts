@@ -239,3 +239,21 @@ describe("I01, I03, I04, I05: IpcClient over node:net", () => {
     client.close();
   });
 });
+
+describe("starting the daemon while another one is still starting", () => {
+  it("waits for the first daemon when the second loses the instance lock", async () => {
+    const endpoint = nextTestEndpoint();
+    const late = setTimeout(() => {
+      void startMockServer(endpoint, () => {});
+    }, 1_500);
+    cleanups.push(async () => clearTimeout(late));
+
+    const client = await IpcClient.connectOrSpawn({
+      endpoint,
+      daemonBin: process.execPath,
+      daemonArgs: ["-e", "console.error('daemon already running at x'); process.exit(1)"],
+      spawnTimeoutMs: 10_000,
+    });
+    client.close();
+  });
+});
