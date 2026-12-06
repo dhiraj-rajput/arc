@@ -6,18 +6,18 @@
 
 ## Environment Metadata (Observed in WSL2)
 
-| Property | Observed Value |
-|---|---|
-| Host / Kernel | `Linux DESKTOP-2E0KDCU 6.6.87.2-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025 x86_64` |
-| CPU | `Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz` (4 cores, 2 threads/core, 8 CPUs) |
-| Memory | `3.8Gi` RAM, `1.0Gi` Swap |
-| Temp disk (`/tmp` on `/`) | `/dev/sdd` (`1007G` total, `931G` avail) |
-| Rust toolchain | `rustc 1.96.0 (ac68faa20 2026-05-25)`, `cargo 1.96.0 (30a34c682 2026-05-25)` |
-| `iroh` / `noq-proto` | `1.6.0` / `1.6.0` |
-| `iroh-blobs` | `0.105.0` (`redb v4.6.0`) |
-| `blake3` | `1.8.9` (`rayon`, `mmap` features enabled) |
-| `iperf3` | **NOT INSTALLED** (`command -v iperf3` exited non-zero) |
-| `rsync` | `/usr/bin/rsync` (not exercised in loopback run) |
+| Property                  | Observed Value                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Host / Kernel             | `Linux DESKTOP-2E0KDCU 6.6.87.2-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025 x86_64` |
+| CPU                       | `Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz` (4 cores, 2 threads/core, 8 CPUs)                                        |
+| Memory                    | `3.8Gi` RAM, `1.0Gi` Swap                                                                                           |
+| Temp disk (`/tmp` on `/`) | `/dev/sdd` (`1007G` total, `931G` avail)                                                                            |
+| Rust toolchain            | `rustc 1.96.0 (ac68faa20 2026-05-25)`, `cargo 1.96.0 (30a34c682 2026-05-25)`                                        |
+| `iroh` / `noq-proto`      | `1.6.0` / `1.6.0`                                                                                                   |
+| `iroh-blobs`              | `0.105.0` (`redb v4.6.0`)                                                                                           |
+| `blake3`                  | `1.8.9` (`rayon`, `mmap` features enabled)                                                                          |
+| `iperf3`                  | **NOT INSTALLED** (`command -v iperf3` exited non-zero)                                                             |
+| `rsync`                   | `/usr/bin/rsync` (not exercised in loopback run)                                                                    |
 
 ## Verification Checks Executed
 
@@ -30,12 +30,12 @@
 
 > Note: `peak_VmHWM` is process-wide high-water mark from `/proc/self/status`, which includes **both** sender and receiver `FsStore` (`redb`) + QUIC `Endpoint` instances inside the single `arc-bench` process, as well as any monotonic high-water growth across runs within that process.
 
-| Workload | Files | Payload | `--cc` | Windows (`rwnd`/`swnd`) | Runs | Transfer MB/s (med / p95 / min / max) | Transfer MiB/s (med) | E2E MB/s (med / p95 / min / max) | E2E MiB/s (med) | Hash Share % (med) | Peak `VmHWM` (MiB) |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| `large` | 1 | 256.00 MiB (268.44 MB) | `cubic` | 32 / 64 MiB | 3 | **162.9** / 169.0 / 92.5 / 169.7 | 155.4 | **109.9** / 112.6 / 69.4 / 112.9 | 104.8 | 10.2% | 346.6 |
-| `large` | 1 | 256.00 MiB (268.44 MB) | `bbr` | 32 / 64 MiB | 3 | **151.4** / 157.4 / 137.2 / 158.0 | 144.4 | **100.6** / 108.0 / 86.1 / 108.9 | 96.0 | 9.7% | 347.7 |
-| `small` | 5,000 × 4 KiB | 19.53 MiB (20.48 MB) | `cubic` | 32 / 64 MiB | 3 | **5.3** / 5.7 / 3.3 / 5.7 | 5.1 | **2.4** / 2.6 / 1.4 / 2.6 | 2.3 | 49.9% | 157.1 |
-| `mixed` | 211 (1×32M + 10×1M + 200×4K) | 42.78 MiB (44.86 MB) | `cubic` | 32 / 64 MiB | 3 | **46.9** / 51.5 / 38.3 / 52.0 | 44.8 | **33.1** / 39.9 / 32.5 / 40.7 | 31.6 | 18.8% | 109.4 |
+| Workload | Files                        | Payload                | `--cc`  | Windows (`rwnd`/`swnd`) | Runs | Transfer MB/s (med / p95 / min / max) | Transfer MiB/s (med) | E2E MB/s (med / p95 / min / max) | E2E MiB/s (med) | Hash Share % (med) | Peak `VmHWM` (MiB) |
+| -------- | ---------------------------- | ---------------------- | ------- | ----------------------- | ---- | ------------------------------------- | -------------------- | -------------------------------- | --------------- | ------------------ | ------------------ |
+| `large`  | 1                            | 256.00 MiB (268.44 MB) | `cubic` | 32 / 64 MiB             | 3    | **162.9** / 169.0 / 92.5 / 169.7      | 155.4                | **109.9** / 112.6 / 69.4 / 112.9 | 104.8           | 10.2%              | 346.6              |
+| `large`  | 1                            | 256.00 MiB (268.44 MB) | `bbr`   | 32 / 64 MiB             | 3    | **151.4** / 157.4 / 137.2 / 158.0     | 144.4                | **100.6** / 108.0 / 86.1 / 108.9 | 96.0            | 9.7%               | 347.7              |
+| `small`  | 5,000 × 4 KiB                | 19.53 MiB (20.48 MB)   | `cubic` | 32 / 64 MiB             | 3    | **5.3** / 5.7 / 3.3 / 5.7             | 5.1                  | **2.4** / 2.6 / 1.4 / 2.6        | 2.3             | 49.9%              | 157.1              |
+| `mixed`  | 211 (1×32M + 10×1M + 200×4K) | 42.78 MiB (44.86 MB)   | `cubic` | 32 / 64 MiB             | 3    | **46.9** / 51.5 / 38.3 / 52.0         | 44.8                 | **33.1** / 39.9 / 32.5 / 40.7    | 31.6            | 18.8%              | 109.4              |
 
 ## Raw Observed Output
 

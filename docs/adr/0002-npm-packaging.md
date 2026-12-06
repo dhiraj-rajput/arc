@@ -12,11 +12,11 @@ Arc delivers a Rust transfer daemon (`arcd`) alongside a TypeScript CLI and Ink 
 
 Checked against `https://registry.npmjs.org` using `npm view` (npm `12.2.0`, 2026-12-03):
 
-| Name | Registry Result | Status |
-|---|---|---|
-| `arc-share` | `404 Not Found` | Available |
-| `@arc-share/arcd-linux-x64-gnu` | `404 Not Found` | Available (requires claiming `@arc-share` npm org prior to first publish) |
-| `arc` | `arc@1.0.0` (BSD, "draw great circle arcs") | Taken |
+| Name                            | Registry Result                             | Status                                                                    |
+| ------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------- |
+| `arc-share`                     | `404 Not Found`                             | Available                                                                 |
+| `@arc-share/arcd-linux-x64-gnu` | `404 Not Found`                             | Available (requires claiming `@arc-share` npm org prior to first publish) |
+| `arc`                           | `arc@1.0.0` (BSD, "draw great circle arcs") | Taken                                                                     |
 
 ## Decisions
 
@@ -43,6 +43,7 @@ Following the `napi-rs` distribution model, `arc-share` declares zero runtime np
 Manifests are generated deterministically by `scripts/gen-platform-pkgs.ts` with `files: ["bin"]` and **zero `postinstall`, `preinstall`, or `install` scripts**, ensuring full compatibility with `npm install --ignore-scripts` and air-gapped mirrors.
 
 At runtime, `resolveDaemonBinary()` checks:
+
 1. `ARC_DAEMON_BIN` environment override (for local development, Nix/Homebrew, or custom builds).
 2. `(platform, arch, libc)` resolution, using `process.report?.getReport()` (`header.glibcVersionRuntime` / `sharedObjects`) with a `/lib/ld-musl-*` directory scan fallback on Linux.
 3. `createRequire(import.meta.url).resolve("<pkg>/package.json")` and verifies the binary exists, failing with an actionable error explaining `--omit=optional` if absent.

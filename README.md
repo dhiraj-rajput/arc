@@ -54,34 +54,34 @@ To host your own relay, see [infra/relay/README.md](infra/relay/README.md).
 
 ## Environment variables
 
-| Variable | Purpose |
-|---|---|
-| `ARC_DAEMON_BIN` | Path of the `arcd` binary to start |
-| `ARC_DATA_DIR` | Where the daemon keeps its identity and database |
-| `ARC_IPC_PATH` | Local socket or named pipe shared by CLI and daemon |
-| `ARC_DISPLAY_NAME` | Name shown to peers while pairing |
-| `ARC_KEY_PASSPHRASE` | Passphrase for the encrypted identity keyfile |
-| `ARC_INSECURE_DEV_KEY` | `1` allows an unprotected development key |
-| `ARC_NO_UPDATE_CHECK` | Turns off the update notice |
+| Variable               | Purpose                                             |
+| ---------------------- | --------------------------------------------------- |
+| `ARC_DAEMON_BIN`       | Path of the `arcd` binary to start                  |
+| `ARC_DATA_DIR`         | Where the daemon keeps its identity and database    |
+| `ARC_IPC_PATH`         | Local socket or named pipe shared by CLI and daemon |
+| `ARC_DISPLAY_NAME`     | Name shown to peers while pairing                   |
+| `ARC_KEY_PASSPHRASE`   | Passphrase for the encrypted identity keyfile       |
+| `ARC_INSECURE_DEV_KEY` | `1` allows an unprotected development key           |
+| `ARC_NO_UPDATE_CHECK`  | Turns off the update notice                         |
 
 ## Repository layout
 
-| Path | Contents |
-|---|---|
-| `crates/arc-proto` | Wire messages and tickets |
-| `crates/arc-core` | Transfer engine, offers and policy; no networking dependencies |
-| `crates/arc-transport-iroh` | Networking and file transfer over iroh |
-| `crates/arc-safety` | Path sanitising, safe publishing, disk and terminal safety |
-| `crates/arc-identity` | Keys, key storage, pairing and trust |
-| `crates/arc-storage` | The daemon's database |
-| `crates/arc-notify` | Desktop and push notifications |
-| `crates/arc-ipc` | Local protocol between CLI and daemon; generates the TypeScript types |
-| `crates/arcd` | The daemon |
-| `crates/arc-bench`, `crates/xtask` | Benchmarks and network scenarios |
-| `packages/arc-share` | The `arc` command line client |
-| `scripts` | End-to-end test and packaging scripts |
-| `infra` | Relay deployment and network test image |
-| `docs` | Plan, status, decision records and benchmark results |
+| Path                               | Contents                                                              |
+| ---------------------------------- | --------------------------------------------------------------------- |
+| `crates/arc-proto`                 | Wire messages and tickets                                             |
+| `crates/arc-core`                  | Transfer engine, offers and policy; no networking dependencies        |
+| `crates/arc-transport-iroh`        | Networking and file transfer over iroh                                |
+| `crates/arc-safety`                | Path sanitising, safe publishing, disk and terminal safety            |
+| `crates/arc-identity`              | Keys, key storage, pairing and trust                                  |
+| `crates/arc-storage`               | The daemon's database                                                 |
+| `crates/arc-notify`                | Desktop and push notifications                                        |
+| `crates/arc-ipc`                   | Local protocol between CLI and daemon; generates the TypeScript types |
+| `crates/arcd`                      | The daemon                                                            |
+| `crates/arc-bench`, `crates/xtask` | Benchmarks and network scenarios                                      |
+| `packages/arc-share`               | The `arc` command line client                                         |
+| `scripts`                          | End-to-end test and packaging scripts                                 |
+| `infra`                            | Relay deployment and network test image                               |
+| `docs`                             | Plan, status, decision records and benchmark results                  |
 
 ## Contributing
 

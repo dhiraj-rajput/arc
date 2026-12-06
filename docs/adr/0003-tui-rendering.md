@@ -16,16 +16,16 @@ Section 8.3 required a Phase 0 spike (`spikes/ink-fps/`) to measure Ink's `<Text
 
 Measured on `win32` `x64`, Node `v26.14.0`, Ink `7.1.1`, React `19.3.1`, `80×24` truecolor animated canvas, `120` frames at `30` FPS target (`SPIKE_FRAMES=120`), writing to a `MockTtyWritable` stream (`columns: 80, rows: 24, colorDepth: 24`):
 
-| Metric | Ink `<Text>` per frame | Imperative Synchronized Diff |
-|---|---:|---:|
-| Wall time (120 frames) | `7304.6 ms` | `5414.4 ms` |
-| Median frame JS time | `0.964 ms` | `2.967 ms` |
-| p95 frame JS time | `3.174 ms` | `7.311 ms` |
-| Max frame spike | `156.762 ms` | `15.644 ms` |
-| CPU % of one core | **`81.28%`** | **`6.65%`** |
-| Writes / 120 frames | `339` | `120` (1 atomic write/frame) |
-| Total bytes written | `3,230,139 B` | `8,329,722 B` |
-| RSS | `185.31 MB` | `178.14 MB` |
+| Metric                 | Ink `<Text>` per frame | Imperative Synchronized Diff |
+| ---------------------- | ---------------------: | ---------------------------: |
+| Wall time (120 frames) |            `7304.6 ms` |                  `5414.4 ms` |
+| Median frame JS time   |             `0.964 ms` |                   `2.967 ms` |
+| p95 frame JS time      |             `3.174 ms` |                   `7.311 ms` |
+| Max frame spike        |           `156.762 ms` |                  `15.644 ms` |
+| CPU % of one core      |           **`81.28%`** |                  **`6.65%`** |
+| Writes / 120 frames    |                  `339` | `120` (1 atomic write/frame) |
+| Total bytes written    |          `3,230,139 B` |                `8,329,722 B` |
+| RSS                    |            `185.31 MB` |                  `178.14 MB` |
 
 Note on the benchmark workload: every background sky cell shifted RGB color each frame (worst-case 100% dirty canvas), which inflated `imperativeSynchronizedDiff` bytes written and CPU to `6.65%`. Even under 100% per-frame cell churn, the imperative diff path used **12× less CPU** and had **10× lower worst-case frame spikes** than Ink `<Text>`. In Ink `<Text>`, Yoga layout + ANSI string parsing + React reconciliation consumed `81.28%` of one core and stalled up to `156.76 ms`.
 

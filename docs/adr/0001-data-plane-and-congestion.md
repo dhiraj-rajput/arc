@@ -90,6 +90,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
 ### 3.1 `iroh 1.6.0` — `Endpoint`, `MemoryLookup`, and `Router`
 
 - **Bind with minimal (air-gapped / loopback) or N0 preset:**
+
   ```rust
   use iroh::{
       Endpoint,
@@ -114,6 +115,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
   ep_n0.online().await;
   ```
 - **Manual out-of-band addressing (`MemoryLookup`, replaces old static discovery):**
+
   ```rust
   let lookup = MemoryLookup::new();
   lookup.add_endpoint_info(peer_endpoint_addr); // accepts EndpointAddr or EndpointInfo
@@ -123,6 +125,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
       .await?;
   ```
 - **Accepting protocols with `Router`:**
+
   ```rust
   let router = Router::builder(ep)
       .accept(iroh_blobs::ALPN, blobs_protocol) // any T: ProtocolHandler
@@ -137,6 +140,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
 ### 3.2 `iroh-blobs 0.105.0` — `FsStore`, `MemStore`, `BlobsProtocol`, `BlobsClient`, `Downloader`
 
 - **Store initialization (`FsStore` and `MemStore` both `Deref<Target = iroh_blobs::api::Store>`):**
+
   ```rust
   use iroh_blobs::{
       BlobFormat, BlobsProtocol,
@@ -153,6 +157,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
   let mem_store: MemStore = MemStore::new();
   ```
 - **Serving blobs + provider authorization hook (`--approve`):**
+
   ```rust
   // Default (no request interception):
   let blobs = BlobsProtocol::new(&fs_store, None);
@@ -165,6 +170,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
 - **Importing a file on sender (`add_path` vs `add_path_with_opts`):**
   - `store.blobs().add_path(path)` defaults to `ImportMode::Copy` + `BlobFormat::Raw`.
   - For large files without double-copying, use `ImportMode::TryReference`:
+
   ```rust
   let tag_info = sender_store
       .blobs()
@@ -178,6 +184,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
   // tag_info.hash: iroh_blobs::Hash
   ```
 - **Downloading on receiver (`Downloader`):**
+
   ```rust
   let downloader = Downloader::new(&recv_store, &recv_ep);
   downloader
@@ -187,6 +194,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
   downloader.wait_idle().await?;
   ```
 - **Exporting to destination file on disk:**
+
   ```rust
   let exported_bytes: u64 = recv_store
       .blobs()
@@ -199,6 +207,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
       .await?;
   ```
 - **Shutdown order:**
+
   ```rust
   downloader.wait_idle().await?;
   router.shutdown().await?;
@@ -210,6 +219,7 @@ Note on MSRV: `iroh 1.6.0`, `iroh-blobs 0.105.0`, and `iroh-mdns-address-lookup 
 ### 3.3 `iroh-mdns-address-lookup 0.6.1` — `MdnsAddressLookup`
 
 - **Construction & registration (must be built inside a Tokio runtime):**
+
   ```rust
   use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 

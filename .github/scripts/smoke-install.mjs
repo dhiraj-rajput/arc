@@ -35,9 +35,7 @@ const run = (command) => {
 const bin = (name) => `"${path.join(root, "node_modules", ".bin", name)}"`;
 
 fs.writeFileSync(path.join(root, "package.json"), '{"private":true}\n');
-run(
-  `npm install --ignore-scripts --no-audit --no-fund ${tarballs.map((p) => `"${p}"`).join(" ")}`,
-);
+run(`npm install --ignore-scripts --no-audit --no-fund ${tarballs.map((p) => `"${p}"`).join(" ")}`);
 run(`${bin("arc")} --version`);
 run(`${bin("arcsend")} --version`);
 run(`${bin("arc")} daemon start --lan-only`);

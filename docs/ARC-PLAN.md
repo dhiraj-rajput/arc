@@ -11,17 +11,17 @@ Place this file at `docs/ARC-PLAN.md`. This is the design; what is built so far 
 
 The three old plans were written against a 2026 snapshot. Research on 2026-12-03 found these corrections. Each one changes a design decision.
 
-| # | Old plan said | Found | Consequence |
-|---|---|---|---|
-| 1 | iroh 1.0 stable, use `iroh-blobs` for transfer | iroh 1.0 shipped 2026-06-15. `iroh-blobs` is **0.104** (2026-10-28) and starts a canary series toward 1.0. Its README still says "not yet production quality". `irpc` 1.0 shipped 2026-11-10. | Pin `iroh` 1.x and `iroh-blobs` 0.104.x. Hide blobs behind our own `DataPlane` trait so we can swap it. |
-| 2 | Transport built on `quinn` + `rustls` | iroh uses **noq** (n0's QUIC fork, multipath) since 0.96. | Tune `QuicTransportConfig` (noq), not quinn. |
-| 3 | `discovery::mdns::MdnsDiscovery`, `RelayMode`, `iroh-relay:1.0.0-rc.0` | Discovery is now "address lookup". mDNS is a separate crate, `iroh-mdns-address-lookup`, and is **off by default**. Presets are `presets::N0` and `presets::Minimal`. | Rewrite all transport code against the 1.x API. Pin the stable relay image. |
-| 4 | "~90% of connections go direct" | No measurement exists for our users. The revised plans already removed it. | Keep it removed. Measure in the benchmark lab (§9). |
-| 5 | iroh-blobs gives near line-rate "for free" | iroh issue #4286 (2026): on a real Wi-Fi 6 + 2.5 GbE LAN, `iperf3` reached ~110 MB/s. iroh-blobs reached 42–50 MB/s with BBR and **~1.3 MB/s with CUBIC**. Maintainers suspect a congestion-control defect in noq 0.18 on links with mild loss or jitter. | Speed is not guaranteed. Phase 2 has a **benchmark gate** and a fallback data plane (§3.9). |
-| 6 | `spake2` for pairing (unaudited) | 1Password's `cpace` crate (CPace-Ristretto255, CFRG-selected balanced PAKE) had a Cure53 audit with no significant findings. | Use CPace. Keep `opaque-ke` as the aPAKE option. |
-| 7 | `ratatui` TUI | You want an npm package. Ink 7 (Node 22+, React 19.2+) fits. OpenTUI needs Bun and Zig; its Node support passes acceptance tests on one Node version only. | Ink 7 on Node. No Rust TUI in v1 (§7). |
-| 8 | "Official Node bindings" make npm easy | `@number0/iroh` (napi-rs) exposes endpoints and streams. Its docs show no blobs API. macOS builds are arm64 only. | Do not build on it. Ship our own Rust binary through npm platform packages (§7.1). |
-| 9 | Section numbers (`§17.10–17.6`) and cross-links in the old files | Several were wrong after the revisions. | All references in this file are re-numbered. |
+| #   | Old plan said                                                          | Found                                                                                                                                                                                                                                                     | Consequence                                                                                             |
+| --- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| 1   | iroh 1.0 stable, use `iroh-blobs` for transfer                         | iroh 1.0 shipped 2026-06-15. `iroh-blobs` is **0.104** (2026-10-28) and starts a canary series toward 1.0. Its README still says "not yet production quality". `irpc` 1.0 shipped 2026-11-10.                                                             | Pin `iroh` 1.x and `iroh-blobs` 0.104.x. Hide blobs behind our own `DataPlane` trait so we can swap it. |
+| 2   | Transport built on `quinn` + `rustls`                                  | iroh uses **noq** (n0's QUIC fork, multipath) since 0.96.                                                                                                                                                                                                 | Tune `QuicTransportConfig` (noq), not quinn.                                                            |
+| 3   | `discovery::mdns::MdnsDiscovery`, `RelayMode`, `iroh-relay:1.0.0-rc.0` | Discovery is now "address lookup". mDNS is a separate crate, `iroh-mdns-address-lookup`, and is **off by default**. Presets are `presets::N0` and `presets::Minimal`.                                                                                     | Rewrite all transport code against the 1.x API. Pin the stable relay image.                             |
+| 4   | "~90% of connections go direct"                                        | No measurement exists for our users. The revised plans already removed it.                                                                                                                                                                                | Keep it removed. Measure in the benchmark lab (§9).                                                     |
+| 5   | iroh-blobs gives near line-rate "for free"                             | iroh issue #4286 (2026): on a real Wi-Fi 6 + 2.5 GbE LAN, `iperf3` reached ~110 MB/s. iroh-blobs reached 42–50 MB/s with BBR and **~1.3 MB/s with CUBIC**. Maintainers suspect a congestion-control defect in noq 0.18 on links with mild loss or jitter. | Speed is not guaranteed. Phase 2 has a **benchmark gate** and a fallback data plane (§3.9).             |
+| 6   | `spake2` for pairing (unaudited)                                       | 1Password's `cpace` crate (CPace-Ristretto255, CFRG-selected balanced PAKE) had a Cure53 audit with no significant findings.                                                                                                                              | Use CPace. Keep `opaque-ke` as the aPAKE option.                                                        |
+| 7   | `ratatui` TUI                                                          | You want an npm package. Ink 7 (Node 22+, React 19.2+) fits. OpenTUI needs Bun and Zig; its Node support passes acceptance tests on one Node version only.                                                                                                | Ink 7 on Node. No Rust TUI in v1 (§7).                                                                  |
+| 8   | "Official Node bindings" make npm easy                                 | `@number0/iroh` (napi-rs) exposes endpoints and streams. Its docs show no blobs API. macOS builds are arm64 only.                                                                                                                                         | Do not build on it. Ship our own Rust binary through npm platform packages (§7.1).                      |
+| 9   | Section numbers (`§17.10–17.6`) and cross-links in the old files       | Several were wrong after the revisions.                                                                                                                                                                                                                   | All references in this file are re-numbered.                                                            |
 
 Merge rules used:
 
@@ -108,13 +108,13 @@ graph TD
 
 ### 2.1 Why a separate daemon
 
-| Need | Why a daemon solves it |
-|---|---|
-| Notifications while no terminal is open | Something must listen. Only an always-on process can. |
-| Games must not slow transfers | Game and renderer run in the client process. The daemon never waits for them. |
-| Quit the TUI without killing a transfer | The transfer belongs to the daemon. |
-| One protocol for TUI, CLI, GUI | All three speak the same local IPC. |
-| Crash isolation | A UI crash cannot corrupt a half-written file. |
+| Need                                    | Why a daemon solves it                                                        |
+| --------------------------------------- | ----------------------------------------------------------------------------- |
+| Notifications while no terminal is open | Something must listen. Only an always-on process can.                         |
+| Games must not slow transfers           | Game and renderer run in the client process. The daemon never waits for them. |
+| Quit the TUI without killing a transfer | The transfer belongs to the daemon.                                           |
+| One protocol for TUI, CLI, GUI          | All three speak the same local IPC.                                           |
+| Crash isolation                         | A UI crash cannot corrupt a half-written file.                                |
 
 Alternative considered: an in-process native addon (napi-rs). It removes IPC but ties transfers to the UI process and cannot notify when closed. Keep it as an optional embedding API later, not the default.
 
@@ -189,12 +189,12 @@ Each arrow is a **bounded channel**. A full channel stops the producer. That is 
 
 ### 3.2 Thread pools
 
-| Pool | Work | Rule |
-|---|---|---|
-| tokio multi-thread | network, control, IPC, timers | Never block. Never hash large buffers here. |
-| rayon (hash pool) | BLAKE3 over large files, outboard build | Size = cores − 1 (min 1). Separate from tokio. |
+| Pool                          | Work                                         | Rule                                                                             |
+| ----------------------------- | -------------------------------------------- | -------------------------------------------------------------------------------- |
+| tokio multi-thread            | network, control, IPC, timers                | Never block. Never hash large buffers here.                                      |
+| rayon (hash pool)             | BLAKE3 over large files, outboard build      | Size = cores − 1 (min 1). Separate from tokio.                                   |
 | disk pool (dedicated threads) | `pread`/`pwrite`, `fallocate`, rename, fsync | Large aligned buffers (start 1–4 MiB). Cap threads (start 4 on SSD, 1–2 on HDD). |
-| UI thread (client process) | render, input | Separate process. Out of scope for the daemon. |
+| UI thread (client process)    | render, input                                | Separate process. Out of scope for the daemon.                                   |
 
 Do not call `tokio::fs` in the hot path; it hops to a blocking thread per call. Use explicit blocking tasks with big buffers.
 
@@ -244,10 +244,10 @@ Do not choose by theory. Issue #4286 shows controller choice can swing throughpu
 
 `DataPlane` is a trait with two implementations:
 
-| Plane | What it is | When to use |
-|---|---|---|
-| `blobs` | `iroh-blobs` (BLAKE3 verified streaming, collections, resume bitfields) | Default if it passes the gate |
-| `stripe` | Our own protocol on iroh streams: bao-verified ranges, N parallel streams, our own scheduler | If `blobs` fails the gate |
+| Plane    | What it is                                                                                   | When to use                   |
+| -------- | -------------------------------------------------------------------------------------------- | ----------------------------- |
+| `blobs`  | `iroh-blobs` (BLAKE3 verified streaming, collections, resume bitfields)                      | Default if it passes the gate |
+| `stripe` | Our own protocol on iroh streams: bao-verified ranges, N parallel streams, our own scheduler | If `blobs` fails the gate     |
 
 **Gate G1.** Before Phase 3 starts, run the benchmark (§9) on: wired 1 GbE, wired 2.5 GbE, Wi-Fi 6 (same router), and a netem-shaped WAN. Targets (set now, change only with a written reason):
 
@@ -260,15 +260,15 @@ If `blobs` misses a target, build `stripe` for the failing class. If iroh/noq fi
 
 ### 3.10 Concurrency correctness tooling
 
-| Tool | Use |
-|---|---|
-| `loom` | Exhaustive interleavings for any lock-free structure or custom atomics. |
-| `shuttle` | Randomised scheduling tests for async tasks (scheduler, resume bitfield, cancellation). |
-| `turmoil` | Deterministic multi-host simulation of the offer/transfer state machines against a **fake `Transport`** (iroh opens its own sockets, so turmoil cannot simulate iroh itself). |
-| `miri` | Any `unsafe` code. Keep `unsafe` to one reviewed module. |
-| TSan / `cargo careful` (nightly) | Nightly CI lane. |
-| `tokio-console` | Local diagnosis of stuck tasks. |
-| `samply` / `flamegraph`, `dhat` | CPU and allocation profiling. |
+| Tool                             | Use                                                                                                                                                                           |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom`                           | Exhaustive interleavings for any lock-free structure or custom atomics.                                                                                                       |
+| `shuttle`                        | Randomised scheduling tests for async tasks (scheduler, resume bitfield, cancellation).                                                                                       |
+| `turmoil`                        | Deterministic multi-host simulation of the offer/transfer state machines against a **fake `Transport`** (iroh opens its own sockets, so turmoil cannot simulate iroh itself). |
+| `miri`                           | Any `unsafe` code. Keep `unsafe` to one reviewed module.                                                                                                                      |
+| TSan / `cargo careful` (nightly) | Nightly CI lane.                                                                                                                                                              |
+| `tokio-console`                  | Local diagnosis of stuck tasks.                                                                                                                                               |
+| `samply` / `flamegraph`, `dhat`  | CPU and allocation profiling.                                                                                                                                                 |
 
 ---
 
@@ -301,12 +301,12 @@ Fallbacks: `opaque-ke` if a server-assisted aPAKE is ever needed. Treat any PAKE
 
 ### 4.3 Trust modes
 
-| Mode | Behaviour | Default for |
-|---|---|---|
-| Ask every time | Every offer needs explicit accept | Everyone at first |
-| Auto-accept rules | Per contact: auto-accept up to size S, to folder F | Your own devices |
-| Drop-box (opt-in, warning) | Anyone with today's code can send | Event kiosks |
-| Block | Offers dropped silently, no notification | Revoked or blocked |
+| Mode                       | Behaviour                                          | Default for        |
+| -------------------------- | -------------------------------------------------- | ------------------ |
+| Ask every time             | Every offer needs explicit accept                  | Everyone at first  |
+| Auto-accept rules          | Per contact: auto-accept up to size S, to folder F | Your own devices   |
+| Drop-box (opt-in, warning) | Anyone with today's code can send                  | Event kiosks       |
+| Block                      | Offers dropped silently, no notification           | Revoked or blocked |
 
 ### 4.4 Anonymous one-off share
 
@@ -330,13 +330,13 @@ mDNS announces your endpoint ID to everyone on the LAN. A connected peer can als
 
 ### 5.1 Modes
 
-| Mode | Address lookup | Relay | Use |
-|---|---|---|---|
-| Air-gapped LAN | `iroh-mdns-address-lookup` only | disabled | No internet |
-| Hybrid (default) | mDNS + DNS/pkarr lookup | fallback | Normal |
-| Manual ticket | none | optional | VLAN-isolated LANs, no discovery |
-| `--lan-only` | mDNS | disabled | Guarantee nothing leaves the LAN |
-| `--force-relay` | any | forced | Hide your IP from the peer |
+| Mode             | Address lookup                  | Relay    | Use                              |
+| ---------------- | ------------------------------- | -------- | -------------------------------- |
+| Air-gapped LAN   | `iroh-mdns-address-lookup` only | disabled | No internet                      |
+| Hybrid (default) | mDNS + DNS/pkarr lookup         | fallback | Normal                           |
+| Manual ticket    | none                            | optional | VLAN-isolated LANs, no discovery |
+| `--lan-only`     | mDNS                            | disabled | Guarantee nothing leaves the LAN |
+| `--force-relay`  | any                             | forced   | Hide your IP from the peer       |
 
 Because iroh dials by key, a device that moves from Wi-Fi to cellular keeps its identity. Arc does not reimplement path selection. It reads `PathInfo` and shows it.
 
@@ -378,13 +378,13 @@ Created → Queued → Delivered → Pending ─┬→ Accepted (all | subset) �
 
 Wire messages (postcard, ALPN `arc/1`; breaking change = new ALPN, per iroh's own lesson that clever compatibility schemes rot):
 
-| Message | Fields |
-|---|---|
-| `Hello` | protocol version, capability bits, device record |
-| `Offer` | offer id (random 128-bit), manifest root hash, summary (file count, total bytes, ≤5 top names, note ≤256 bytes), expires_at |
-| `OfferReply` | `Accept{selection}` / `Decline{reason}` / `Defer` |
-| `Cancel` | offer id |
-| `Progress` / `Done` | optional, for sender-side display |
+| Message             | Fields                                                                                                                      |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `Hello`             | protocol version, capability bits, device record                                                                            |
+| `Offer`             | offer id (random 128-bit), manifest root hash, summary (file count, total bytes, ≤5 top names, note ≤256 bytes), expires_at |
+| `OfferReply`        | `Accept{selection}` / `Decline{reason}` / `Defer`                                                                           |
+| `Cancel`            | offer id                                                                                                                    |
+| `Progress` / `Done` | optional, for sender-side display                                                                                           |
 
 The summary reaches only an authenticated peer over the encrypted channel. All strings are length-capped and escaped before display (§13.3).
 
@@ -392,21 +392,21 @@ The summary reaches only an authenticated peer over the encrypted channel. All s
 
 An incoming offer fires on **all enabled channels at once**. The first answer wins. The rest are dismissed.
 
-| Channel | Where | Notes |
-|---|---|---|
-| TUI banner | `arc` open | Pauses any running game. Accept/Decline/Details keys. |
-| CLI prompt | `arc recv` foreground | Plain-text y/n/select. `--json` emits an event instead. |
-| Desktop notification | OS | Accept/Decline buttons where the OS allows (below). |
-| Terminal bell / OSC 9 | any terminal | Cheap fallback when the terminal supports it. |
-| Push hook (opt-in) | ntfy/webhook | For phones. Sends no file names unless enabled. |
+| Channel               | Where                 | Notes                                                   |
+| --------------------- | --------------------- | ------------------------------------------------------- |
+| TUI banner            | `arc` open            | Pauses any running game. Accept/Decline/Details keys.   |
+| CLI prompt            | `arc recv` foreground | Plain-text y/n/select. `--json` emits an event instead. |
+| Desktop notification  | OS                    | Accept/Decline buttons where the OS allows (below).     |
+| Terminal bell / OSC 9 | any terminal          | Cheap fallback when the terminal supports it.           |
+| Push hook (opt-in)    | ntfy/webhook          | For phones. Sends no file names unless enabled.         |
 
 ### 6.3 Desktop notification capability
 
-| OS | Action buttons | Plan |
-|---|---|---|
-| Linux (XDG) | Yes (server-dependent) | `notify-rust` actions. Detect server capability `actions`; else click-to-open. |
-| Windows | Yes (toast) | `tauri-winrt-notification`-style toast with an app identity (AUMID, installed at `arc daemon install`). Verify current crate. |
-| macOS | Needs an app bundle identity | A bare CLI cannot show reliable buttons. Ship a tiny signed helper `Arc Notifier.app` inside the platform package. Fallback: plain notification; click runs `arc open <offer-id>`. |
+| OS          | Action buttons               | Plan                                                                                                                                                                               |
+| ----------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux (XDG) | Yes (server-dependent)       | `notify-rust` actions. Detect server capability `actions`; else click-to-open.                                                                                                     |
+| Windows     | Yes (toast)                  | `tauri-winrt-notification`-style toast with an app identity (AUMID, installed at `arc daemon install`). Verify current crate.                                                      |
+| macOS       | Needs an app bundle identity | A bare CLI cannot show reliable buttons. Ship a tiny signed helper `Arc Notifier.app` inside the platform package. Fallback: plain notification; click runs `arc open <offer-id>`. |
 
 Rule: every notification must work with **click-to-open** even when buttons are unavailable. Accept never happens by a single accidental click on a non-button banner; the click opens the details view.
 
@@ -462,47 +462,47 @@ arc-share                    (root; bin "arc"; TypeScript launcher + UI)
 
 ### 7.2 Mode selection
 
-| Invocation | Mode |
-|---|---|
-| `arc` (TTY) | TUI home |
-| `arc <path>` (TTY) | TUI in share mode with the path preloaded |
-| `arc <path> --to <peer>` | CLI send, progress bar if TTY, plain lines otherwise |
-| `arc recv` | CLI receive loop with prompts |
-| any command + `--json` | Newline-delimited JSON events, no colour, stable schema |
-| non-TTY stdout, `CI=1`, `--no-tui` | Never opens the TUI |
-| `NO_COLOR`, `--no-color` | No colour |
+| Invocation                         | Mode                                                    |
+| ---------------------------------- | ------------------------------------------------------- |
+| `arc` (TTY)                        | TUI home                                                |
+| `arc <path>` (TTY)                 | TUI in share mode with the path preloaded               |
+| `arc <path> --to <peer>`           | CLI send, progress bar if TTY, plain lines otherwise    |
+| `arc recv`                         | CLI receive loop with prompts                           |
+| any command + `--json`             | Newline-delimited JSON events, no colour, stable schema |
+| non-TTY stdout, `CI=1`, `--no-tui` | Never opens the TUI                                     |
+| `NO_COLOR`, `--no-color`           | No colour                                               |
 
 Exit codes (stable): 0 ok, 1 generic failure, 2 usage, 3 declined by peer, 4 peer unreachable, 5 integrity failure, 6 cancelled, 7 disk full, 8 permission, 130 SIGINT.
 
 ### 7.3 Commands
 
-| Command | Purpose |
-|---|---|
-| `arc` / `arc <path>` | TUI / TUI share mode |
-| `arc send <paths…> --to <peer> [--note]` | Send |
-| `arc get <ticket>` | Download from a ticket |
-| `arc recv [--auto]` | Receive loop |
-| `arc pair` / `arc pair <code>` | Pairing |
-| `arc contacts [ls|rm|trust|block]` | Contacts |
-| `arc history [--search]` | History |
-| `arc verify <path>` | Re-check a received file against its recorded hash |
-| `arc doctor` | Diagnostics |
-| `arc benchmark` | Benchmark harness |
-| `arc daemon [start|stop|status|install|uninstall|logs]` | Daemon |
-| `arc config` | Settings |
-| `arc games` | Open the Waiting Room directly |
-| `arc watch <folder>` | Live folder share (Phase 8) |
+| Command                                  | Purpose                                            |
+| ---------------------------------------- | -------------------------------------------------- |
+| `arc` / `arc <path>`                     | TUI / TUI share mode                               |
+| `arc send <paths…> --to <peer> [--note]` | Send                                               |
+| `arc get <ticket>`                       | Download from a ticket                             |
+| `arc recv [--auto]`                      | Receive loop                                       |
+| `arc pair` / `arc pair <code>`           | Pairing                                            |
+| `arc contacts [ls                        | rm                                                 | trust  | block]` | Contacts  |
+| `arc history [--search]`                 | History                                            |
+| `arc verify <path>`                      | Re-check a received file against its recorded hash |
+| `arc doctor`                             | Diagnostics                                        |
+| `arc benchmark`                          | Benchmark harness                                  |
+| `arc daemon [start                       | stop                                               | status | install | uninstall | logs]` | Daemon |
+| `arc config`                             | Settings                                           |
+| `arc games`                              | Open the Waiting Room directly                     |
+| `arc watch <folder>`                     | Live folder share (Phase 8)                        |
 
 Shell completion for commands, paths and contact names via generated completions.
 
 ### 7.4 TUI framework decision
 
-| Option | Verdict |
-|---|---|
-| **Ink 7 (Node ≥ 22, React ≥ 19.2)** | **Chosen.** Runs on plain Node, easy `npx`. Has alternate-screen mode, `useWindowSize`, bracketed paste hook, synchronized output. |
-| OpenTUI | Zig core, Bun runtime. Node support has narrow acceptance tests (one Node version, no React lane). Rejected for a Node-based npm package. Revisit if we ship a Bun-compiled binary. |
-| ratatui (Rust) | Technically sound. Rejected only because we want `npx` distribution and a fast UI iteration loop in TypeScript. |
-| blessed / terminal-kit | Unmaintained or heavy. Rejected. |
+| Option                              | Verdict                                                                                                                                                                             |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Ink 7 (Node ≥ 22, React ≥ 19.2)** | **Chosen.** Runs on plain Node, easy `npx`. Has alternate-screen mode, `useWindowSize`, bracketed paste hook, synchronized output.                                                  |
+| OpenTUI                             | Zig core, Bun runtime. Node support has narrow acceptance tests (one Node version, no React lane). Rejected for a Node-based npm package. Revisit if we ship a Bun-compiled binary. |
+| ratatui (Rust)                      | Technically sound. Rejected only because we want `npx` distribution and a fast UI iteration loop in TypeScript.                                                                     |
+| blessed / terminal-kit              | Unmaintained or heavy. Rejected.                                                                                                                                                    |
 
 Known Ink limits and our answers:
 
@@ -535,11 +535,11 @@ The in-TUI file manager follows `yazi`'s model: built-in minimal pane plus optio
 
 ### 8.1 Games
 
-| Game | Notes |
-|---|---|
+| Game                              | Notes                                                                                                                                                 |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Dino Dash** (Chrome-dino style) | Jump, duck, increasing speed, cacti and flying obstacles. Draw original sprites (half-block ▀▄ cells, truecolor with 256-colour and ASCII fallbacks). |
-| **Snake** | Grid, wrap option, speed ramp. |
-| Plugin API | `Game { id, init(seed), step(state, input, dtMs), render(state, canvas), score(state) }`. Later: Tetris, 2048, Minesweeper. |
+| **Snake**                         | Grid, wrap option, speed ramp.                                                                                                                        |
+| Plugin API                        | `Game { id, init(seed), step(state, input, dtMs), render(state, canvas), score(state) }`. Later: Tetris, 2048, Minesweeper.                           |
 
 ### 8.2 Design
 
@@ -572,16 +572,16 @@ Measure Ink at 30 FPS drawing an 80×24 truecolor canvas: CPU, flicker, memory. 
 
 ### 9.2 Scenario matrix
 
-| Scenario | How | Purpose |
-|---|---|---|
-| Same LAN, wired 1 GbE / 2.5 GbE | Real hardware | Baseline |
-| Same LAN, Wi-Fi 6 | Real hardware | The case from iroh issue #4286 |
-| LAN, internet cable pulled | Real hardware | Offline mode |
-| Two isolated networks | Cloud VMs / two homes | WAN direct |
-| Restrictive NAT | `netns` + nftables | Fallback behaviour |
-| Forced relay | `--force-relay` | Relay baseline |
-| Loss / latency / jitter | `tc netem` (0.1–5% loss, 5–300 ms RTT) | Resilience |
-| Direct-vs-relay rate | Many real-world pairs, opt-in telemetry-free manual reports | Replace the old "90%" with data |
+| Scenario                        | How                                                         | Purpose                         |
+| ------------------------------- | ----------------------------------------------------------- | ------------------------------- |
+| Same LAN, wired 1 GbE / 2.5 GbE | Real hardware                                               | Baseline                        |
+| Same LAN, Wi-Fi 6               | Real hardware                                               | The case from iroh issue #4286  |
+| LAN, internet cable pulled      | Real hardware                                               | Offline mode                    |
+| Two isolated networks           | Cloud VMs / two homes                                       | WAN direct                      |
+| Restrictive NAT                 | `netns` + nftables                                          | Fallback behaviour              |
+| Forced relay                    | `--force-relay`                                             | Relay baseline                  |
+| Loss / latency / jitter         | `tc netem` (0.1–5% loss, 5–300 ms RTT)                      | Resilience                      |
+| Direct-vs-relay rate            | Many real-world pairs, opt-in telemetry-free manual reports | Replace the old "90%" with data |
 
 ### 9.3 Baselines to beat or match
 
@@ -597,23 +597,23 @@ Micro-benchmarks (`divan` or `criterion`) for hashing, framing, write queue, man
 
 ### 10.1 Layers
 
-| Layer | Tools | Scope |
-|---|---|---|
-| Unit | `cargo nextest` | Every crate. Key derivation, signing, path sanitising, policy engine, state machines. |
-| Property | `proptest` | Round-trips (postcard, JSON-RPC), path normalisation, resume bitfield algebra, manifest ordering. |
-| Fuzz | `cargo-fuzz` (nightly CI, ≥ 1 h per target per week) | Wire parser, IPC parser, manifest parser, filename sanitiser, ticket parser, CPace messages. |
-| Deterministic simulation | `turmoil` + fake `Transport`/`Fs`/`Clock` | Offer lifecycle, retries, outbox, crash/restart, partitions. Seed printed on failure; replay with the seed. |
-| Concurrency | `loom`, `shuttle` | Scheduler, write queue, cancellation, bitfield persistence. |
-| Integration | Docker Compose + Linux `netns` + `tc netem` + nftables (`NET_ADMIN`) | Real iroh over LAN, NAT, relay-only, loss/latency. |
-| Fault injection | `kill -9`, tmpfs with tiny quota, loop-mounted small FS, read-only mounts, `dmsetup` error targets (Linux) | Crash, disk full, I/O error. |
-| Platform | GitHub matrix: ubuntu, macos-14 (arm), macos-13 (x64), windows | Paths, notifications, IPC, packaging. |
-| TUI end-to-end | `node-pty` + `@xterm/headless` (screen assertions), `ink-testing-library` | Screens, keys, resize, paste. Verify tool versions. |
-| Game determinism | Vitest | Seed + recorded input = identical state hash. |
-| npm package | `npm pack --ignore-scripts`, install in clean containers per OS/arch, run `arc --version` | Packaging. |
-| Soak | 24 h loop of mixed transfers with random kills | Leaks, FD growth, state corruption. |
-| Performance | §9 | Regressions. |
-| Security | `cargo-audit`, `cargo-deny`, `npm audit signatures`, semgrep, manual pairing review | §13. |
-| Coverage / mutation | `cargo-llvm-cov` (≥ 85% lines on `arc-core`, `arc-proto`, `arc-fsx`), `cargo-mutants` on state machines and policy | Test quality. |
+| Layer                    | Tools                                                                                                              | Scope                                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| Unit                     | `cargo nextest`                                                                                                    | Every crate. Key derivation, signing, path sanitising, policy engine, state machines.                       |
+| Property                 | `proptest`                                                                                                         | Round-trips (postcard, JSON-RPC), path normalisation, resume bitfield algebra, manifest ordering.           |
+| Fuzz                     | `cargo-fuzz` (nightly CI, ≥ 1 h per target per week)                                                               | Wire parser, IPC parser, manifest parser, filename sanitiser, ticket parser, CPace messages.                |
+| Deterministic simulation | `turmoil` + fake `Transport`/`Fs`/`Clock`                                                                          | Offer lifecycle, retries, outbox, crash/restart, partitions. Seed printed on failure; replay with the seed. |
+| Concurrency              | `loom`, `shuttle`                                                                                                  | Scheduler, write queue, cancellation, bitfield persistence.                                                 |
+| Integration              | Docker Compose + Linux `netns` + `tc netem` + nftables (`NET_ADMIN`)                                               | Real iroh over LAN, NAT, relay-only, loss/latency.                                                          |
+| Fault injection          | `kill -9`, tmpfs with tiny quota, loop-mounted small FS, read-only mounts, `dmsetup` error targets (Linux)         | Crash, disk full, I/O error.                                                                                |
+| Platform                 | GitHub matrix: ubuntu, macos-14 (arm), macos-13 (x64), windows                                                     | Paths, notifications, IPC, packaging.                                                                       |
+| TUI end-to-end           | `node-pty` + `@xterm/headless` (screen assertions), `ink-testing-library`                                          | Screens, keys, resize, paste. Verify tool versions.                                                         |
+| Game determinism         | Vitest                                                                                                             | Seed + recorded input = identical state hash.                                                               |
+| npm package              | `npm pack --ignore-scripts`, install in clean containers per OS/arch, run `arc --version`                          | Packaging.                                                                                                  |
+| Soak                     | 24 h loop of mixed transfers with random kills                                                                     | Leaks, FD growth, state corruption.                                                                         |
+| Performance              | §9                                                                                                                 | Regressions.                                                                                                |
+| Security                 | `cargo-audit`, `cargo-deny`, `npm audit signatures`, semgrep, manual pairing review                                | §13.                                                                                                        |
+| Coverage / mutation      | `cargo-llvm-cov` (≥ 85% lines on `arc-core`, `arc-proto`, `arc-fsx`), `cargo-mutants` on state machines and policy | Test quality.                                                                                               |
 
 ### 10.2 Test rules
 
@@ -630,285 +630,285 @@ Format: **ID | case | expected result**. Layer in brackets: [U] unit, [P] proper
 
 #### A. Protocol and parsing (all [F]/[P]/[U])
 
-| ID | Case | Expected |
-|---|---|---|
-| A01 | Empty message, 1-byte message, truncated frame | Reject, close stream, no panic |
-| A02 | Length prefix larger than cap (e.g. 4 GiB) | Reject before allocating |
-| A03 | Valid length, garbage body | Reject; peer penalised |
-| A04 | Unknown message tag / unknown capability bit | Ignore unknown caps; reject unknown tags cleanly |
-| A05 | Unknown ALPN version | Clear "incompatible version" error on both sides |
-| A06 | Duplicate `Offer` id | Dropped, no second prompt |
-| A07 | `OfferReply` for unknown or expired id | Ignored and logged |
-| A08 | Strings with NUL, control chars, bidi overrides, 1 MB length | Capped, escaped for display (see §13.3) |
-| A09 | Manifest with 10 million entries | Rejected at configured cap before memory growth |
-| A10 | Manifest with duplicate paths | Rejected |
-| A11 | Manifest hash does not match root hash | Reject offer |
-| A12 | Message order violation (data before accept) | Close stream |
-| A13 | Slowloris: peer sends 1 byte per second | Timeout per message and per connection |
-| A14 | Oversized note or name | Truncate for display, keep original out of terminal |
-| A15 | Round-trip all messages with random values | Identical after encode/decode |
-| A16 | Ticket with bad checksum, wrong length, wrong prefix, expired | Specific error, no panic |
+| ID  | Case                                                          | Expected                                            |
+| --- | ------------------------------------------------------------- | --------------------------------------------------- |
+| A01 | Empty message, 1-byte message, truncated frame                | Reject, close stream, no panic                      |
+| A02 | Length prefix larger than cap (e.g. 4 GiB)                    | Reject before allocating                            |
+| A03 | Valid length, garbage body                                    | Reject; peer penalised                              |
+| A04 | Unknown message tag / unknown capability bit                  | Ignore unknown caps; reject unknown tags cleanly    |
+| A05 | Unknown ALPN version                                          | Clear "incompatible version" error on both sides    |
+| A06 | Duplicate `Offer` id                                          | Dropped, no second prompt                           |
+| A07 | `OfferReply` for unknown or expired id                        | Ignored and logged                                  |
+| A08 | Strings with NUL, control chars, bidi overrides, 1 MB length  | Capped, escaped for display (see §13.3)             |
+| A09 | Manifest with 10 million entries                              | Rejected at configured cap before memory growth     |
+| A10 | Manifest with duplicate paths                                 | Rejected                                            |
+| A11 | Manifest hash does not match root hash                        | Reject offer                                        |
+| A12 | Message order violation (data before accept)                  | Close stream                                        |
+| A13 | Slowloris: peer sends 1 byte per second                       | Timeout per message and per connection              |
+| A14 | Oversized note or name                                        | Truncate for display, keep original out of terminal |
+| A15 | Round-trip all messages with random values                    | Identical after encode/decode                       |
+| A16 | Ticket with bad checksum, wrong length, wrong prefix, expired | Specific error, no panic                            |
 
 #### B. Sender filesystem
 
-| ID | Case | Expected |
-|---|---|---|
-| B01 | Path does not exist | Clear error, exit 2 |
-| B02 | Empty file (0 bytes) | Transfers, verifies, creates empty file |
-| B03 | Empty folder | Preserved (as manifest dir entry) or reported; documented choice |
-| B04 | 0-file selection | Refuse |
-| B05 | File larger than 4 GiB, 2^32 and 2^63-adjacent sizes | Correct size handling (no 32-bit overflow) |
-| B06 | Sparse file | Transfer correctly; size reported as apparent size; optional sparse-aware later |
-| B07 | Symlink to file / folder / outside root / loop | Default: do not follow; list as skipped. Option `--follow` with loop detection |
-| B08 | Hard links | Treated as separate files (dedup by hash) |
-| B09 | Special files (FIFO, socket, device) | Skipped with warning; never opened (FIFO would block) |
-| B10 | Unreadable file (permission) | Skipped with reason, or fail-fast with `--strict`; never zero-filled |
-| B11 | File changes while hashing | Detect (size/mtime/inode before vs after); rehash or fail with message |
-| B12 | File changes while being served | Stop serving stale hash; tell receivers; prompt to re-share |
-| B13 | File deleted while sharing | Offer marked unavailable; receivers get a clear error |
-| B14 | File on unmounted / disconnected drive mid-transfer | Hard failure after retries; resumable later |
-| B15 | Disk read error (EIO) | Retry with backoff, then fail; never skip silently |
-| B16 | Names with spaces, quotes, `;`, `$`, newline, emoji | Round-trip exactly |
-| B17 | Non-UTF-8 names (Linux) | Preserved or escaped reversibly; documented |
-| B18 | NFC vs NFD names (macOS ↔ Linux) | Arrive with identical bytes or deterministic normalised form; no duplicates |
-| B19 | 255-byte name, 4096-byte path, Windows 260 limit | Long-path support or clear error |
-| B20 | 1,000,000 small files | Streams manifest; bounded memory; progress stays responsive |
-| B21 | Deep nesting (500 levels) | Works or clear limit error |
-| B22 | `.arcignore` with negation, comments, CRLF | Matches documented gitignore-style rules |
-| B23 | Share path is the root `/` or home dir | Confirm prompt; never silent |
-| B24 | Case-differing names on source (`A.txt`, `a.txt`) | Preserved in manifest |
-| B25 | Network filesystem source (NFS/SMB) with slow stat | No UI freeze; scan is async |
+| ID  | Case                                                 | Expected                                                                        |
+| --- | ---------------------------------------------------- | ------------------------------------------------------------------------------- |
+| B01 | Path does not exist                                  | Clear error, exit 2                                                             |
+| B02 | Empty file (0 bytes)                                 | Transfers, verifies, creates empty file                                         |
+| B03 | Empty folder                                         | Preserved (as manifest dir entry) or reported; documented choice                |
+| B04 | 0-file selection                                     | Refuse                                                                          |
+| B05 | File larger than 4 GiB, 2^32 and 2^63-adjacent sizes | Correct size handling (no 32-bit overflow)                                      |
+| B06 | Sparse file                                          | Transfer correctly; size reported as apparent size; optional sparse-aware later |
+| B07 | Symlink to file / folder / outside root / loop       | Default: do not follow; list as skipped. Option `--follow` with loop detection  |
+| B08 | Hard links                                           | Treated as separate files (dedup by hash)                                       |
+| B09 | Special files (FIFO, socket, device)                 | Skipped with warning; never opened (FIFO would block)                           |
+| B10 | Unreadable file (permission)                         | Skipped with reason, or fail-fast with `--strict`; never zero-filled            |
+| B11 | File changes while hashing                           | Detect (size/mtime/inode before vs after); rehash or fail with message          |
+| B12 | File changes while being served                      | Stop serving stale hash; tell receivers; prompt to re-share                     |
+| B13 | File deleted while sharing                           | Offer marked unavailable; receivers get a clear error                           |
+| B14 | File on unmounted / disconnected drive mid-transfer  | Hard failure after retries; resumable later                                     |
+| B15 | Disk read error (EIO)                                | Retry with backoff, then fail; never skip silently                              |
+| B16 | Names with spaces, quotes, `;`, `$`, newline, emoji  | Round-trip exactly                                                              |
+| B17 | Non-UTF-8 names (Linux)                              | Preserved or escaped reversibly; documented                                     |
+| B18 | NFC vs NFD names (macOS ↔ Linux)                     | Arrive with identical bytes or deterministic normalised form; no duplicates     |
+| B19 | 255-byte name, 4096-byte path, Windows 260 limit     | Long-path support or clear error                                                |
+| B20 | 1,000,000 small files                                | Streams manifest; bounded memory; progress stays responsive                     |
+| B21 | Deep nesting (500 levels)                            | Works or clear limit error                                                      |
+| B22 | `.arcignore` with negation, comments, CRLF           | Matches documented gitignore-style rules                                        |
+| B23 | Share path is the root `/` or home dir               | Confirm prompt; never silent                                                    |
+| B24 | Case-differing names on source (`A.txt`, `a.txt`)    | Preserved in manifest                                                           |
+| B25 | Network filesystem source (NFS/SMB) with slow stat   | No UI freeze; scan is async                                                     |
 
 #### C. Receiver filesystem
 
-| ID | Case | Expected |
-|---|---|---|
-| C01 | Path traversal in manifest (`../x`, `/etc/x`, `C:\x`, `\\server\x`) | Reject offer |
-| C02 | Windows reserved names (`CON`, `NUL`, `COM1`, trailing dot/space) | Rename deterministically, tell user |
-| C03 | Names illegal on receiver but legal on sender (`:`, `?`, `*`, `|`) | Sanitise with documented mapping; keep a map in history |
-| C04 | Case-insensitive collisions (`A.txt` vs `a.txt` on macOS/Windows) | Deterministic suffix; never overwrite |
-| C05 | Unicode-normalisation collisions | Same as C04 |
-| C06 | Destination file already exists | Policy: ask / keep both (`name (1)`) / skip / replace. Default: keep both |
-| C07 | Destination is read-only | Fail before download starts |
-| C08 | Destination disk full at start | Refuse accept with exact numbers |
-| C09 | Disk fills during transfer | Pause, keep partial, notify, resume after space freed |
-| C10 | Destination quota exceeded | Same as C09 |
-| C11 | Partial file left from earlier run | Resume by hash match; unrelated partials untouched |
-| C12 | `.arc-tmp` on a different volume than destination | Create temp on destination volume; if impossible fall back to copy+fsync+rename with warning |
-| C13 | Kill -9 between last write and rename | Next start: complete verification, then rename; no half file at final path |
-| C14 | Kill -9 between rename and history write | History reconciled from disk on start |
-| C15 | Destination on FAT32 (4 GiB limit) / exFAT | Detect, refuse with explanation |
-| C16 | Destination on network share that drops | Retry, then fail resumable |
-| C17 | Destination removed (USB unplugged) mid-transfer | Pause, notify, resume on return |
-| C18 | Symlink planted at destination path | Never follow into outside dirs; use `O_NOFOLLOW`/equivalent and create new |
-| C19 | Quarantine marker applied | xattr / Zone.Identifier present unless contact fully trusted |
-| C20 | Permissions of created files | 0600 default or umask-respecting; documented |
-| C21 | File timestamps | mtime preserved when enabled; never set to the future |
-| C22 | Executable bit | Dropped by default on receive |
+| ID  | Case                                                                | Expected                                                                                     |
+| --- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| C01 | Path traversal in manifest (`../x`, `/etc/x`, `C:\x`, `\\server\x`) | Reject offer                                                                                 |
+| C02 | Windows reserved names (`CON`, `NUL`, `COM1`, trailing dot/space)   | Rename deterministically, tell user                                                          |
+| C03 | Names illegal on receiver but legal on sender (`:`, `?`, `*`, `     | `)                                                                                           | Sanitise with documented mapping; keep a map in history |
+| C04 | Case-insensitive collisions (`A.txt` vs `a.txt` on macOS/Windows)   | Deterministic suffix; never overwrite                                                        |
+| C05 | Unicode-normalisation collisions                                    | Same as C04                                                                                  |
+| C06 | Destination file already exists                                     | Policy: ask / keep both (`name (1)`) / skip / replace. Default: keep both                    |
+| C07 | Destination is read-only                                            | Fail before download starts                                                                  |
+| C08 | Destination disk full at start                                      | Refuse accept with exact numbers                                                             |
+| C09 | Disk fills during transfer                                          | Pause, keep partial, notify, resume after space freed                                        |
+| C10 | Destination quota exceeded                                          | Same as C09                                                                                  |
+| C11 | Partial file left from earlier run                                  | Resume by hash match; unrelated partials untouched                                           |
+| C12 | `.arc-tmp` on a different volume than destination                   | Create temp on destination volume; if impossible fall back to copy+fsync+rename with warning |
+| C13 | Kill -9 between last write and rename                               | Next start: complete verification, then rename; no half file at final path                   |
+| C14 | Kill -9 between rename and history write                            | History reconciled from disk on start                                                        |
+| C15 | Destination on FAT32 (4 GiB limit) / exFAT                          | Detect, refuse with explanation                                                              |
+| C16 | Destination on network share that drops                             | Retry, then fail resumable                                                                   |
+| C17 | Destination removed (USB unplugged) mid-transfer                    | Pause, notify, resume on return                                                              |
+| C18 | Symlink planted at destination path                                 | Never follow into outside dirs; use `O_NOFOLLOW`/equivalent and create new                   |
+| C19 | Quarantine marker applied                                           | xattr / Zone.Identifier present unless contact fully trusted                                 |
+| C20 | Permissions of created files                                        | 0600 default or umask-respecting; documented                                                 |
+| C21 | File timestamps                                                     | mtime preserved when enabled; never set to the future                                        |
+| C22 | Executable bit                                                      | Dropped by default on receive                                                                |
 
 #### D. Transfer lifecycle and resume
 
-| ID | Case | Expected |
-|---|---|---|
-| D01 | Kill sender at 1%, 50%, 99%, 100% | Receiver resumes; no verified chunk re-sent |
-| D02 | Kill receiver at same points | Resume on restart; no re-hash of verified ranges |
-| D03 | Kill both | Both resume |
-| D04 | Power loss during write (simulate with `dmsetup` / torn writes in sim) | Resume state never claims unwritten ranges as verified |
-| D05 | Corrupt one byte in partial file on disk, then resume | Detected by verify; range refetched |
-| D06 | Flip a byte in flight (test proxy) | Chunk rejected, refetched, peer not blamed unless repeated |
-| D07 | Sender serves wrong data for a range | Reject; abort after threshold; report |
-| D08 | Two receivers download same share concurrently | Both succeed; sender CPU/disk bounded |
-| D09 | Same receiver starts the same offer twice | Second attaches to the first |
-| D10 | Cancel from sender / receiver / both at once | Single terminal state; temp files removed or kept per policy |
-| D11 | Cancel during verify / rename | Atomic: either complete or untouched |
-| D12 | Pause and resume with `arc` closed | Daemon pauses; state preserved |
-| D13 | Resume after sender's file changed | Reject with "source changed"; offer fresh transfer |
-| D14 | Resume after 30 days | Works if offer and source still valid, else clear message |
-| D15 | Transfer with 100 files, one fails verification | That file fails; others complete; summary lists failure |
-| D16 | Zero-length file inside a folder | Created |
-| D17 | Same content, different names (dedup) | Content transferred once, written per path |
-| D18 | Receiver already has the file (same hash) | No network transfer; copy/reflink locally |
-| D19 | Progress never exceeds 100%, never goes backwards after resume | Invariant test |
-| D20 | ETA with stalled link | Shows "stalled", not infinity or negative |
+| ID  | Case                                                                   | Expected                                                     |
+| --- | ---------------------------------------------------------------------- | ------------------------------------------------------------ |
+| D01 | Kill sender at 1%, 50%, 99%, 100%                                      | Receiver resumes; no verified chunk re-sent                  |
+| D02 | Kill receiver at same points                                           | Resume on restart; no re-hash of verified ranges             |
+| D03 | Kill both                                                              | Both resume                                                  |
+| D04 | Power loss during write (simulate with `dmsetup` / torn writes in sim) | Resume state never claims unwritten ranges as verified       |
+| D05 | Corrupt one byte in partial file on disk, then resume                  | Detected by verify; range refetched                          |
+| D06 | Flip a byte in flight (test proxy)                                     | Chunk rejected, refetched, peer not blamed unless repeated   |
+| D07 | Sender serves wrong data for a range                                   | Reject; abort after threshold; report                        |
+| D08 | Two receivers download same share concurrently                         | Both succeed; sender CPU/disk bounded                        |
+| D09 | Same receiver starts the same offer twice                              | Second attaches to the first                                 |
+| D10 | Cancel from sender / receiver / both at once                           | Single terminal state; temp files removed or kept per policy |
+| D11 | Cancel during verify / rename                                          | Atomic: either complete or untouched                         |
+| D12 | Pause and resume with `arc` closed                                     | Daemon pauses; state preserved                               |
+| D13 | Resume after sender's file changed                                     | Reject with "source changed"; offer fresh transfer           |
+| D14 | Resume after 30 days                                                   | Works if offer and source still valid, else clear message    |
+| D15 | Transfer with 100 files, one fails verification                        | That file fails; others complete; summary lists failure      |
+| D16 | Zero-length file inside a folder                                       | Created                                                      |
+| D17 | Same content, different names (dedup)                                  | Content transferred once, written per path                   |
+| D18 | Receiver already has the file (same hash)                              | No network transfer; copy/reflink locally                    |
+| D19 | Progress never exceeds 100%, never goes backwards after resume         | Invariant test                                               |
+| D20 | ETA with stalled link                                                  | Shows "stalled", not infinity or negative                    |
 
 #### E. Network
 
-| ID | Case | Expected |
-|---|---|---|
-| E01 | LAN only, no internet | Works with relay disabled |
-| E02 | LAN with VLAN isolation (mDNS blocked) | Manual ticket works; `arc doctor` explains |
-| E03 | Direct blocked by firewall | Relay fallback; UI shows "relay"; upgrades when direct opens |
-| E04 | Symmetric NAT both sides | Relay path works; transfer completes |
-| E05 | Relay unreachable and direct impossible | Clear failure, retry policy, no hang |
-| E06 | Wi-Fi → Ethernet switch mid-transfer | Continues via multipath or reconnects and resumes |
-| E07 | Wi-Fi → cellular hotspot switch | Same |
-| E08 | IP address change (DHCP renew) | Same |
-| E09 | Laptop sleeps 10 min mid-transfer | Resumes on wake; no corruption |
-| E10 | VPN turned on/off mid-transfer | Reconnect; resume |
-| E11 | IPv6-only / IPv4-only / dual stack | All work |
-| E12 | 5% loss, 300 ms RTT, 10 Mbps | Completes; throughput within a recorded envelope |
-| E13 | 100% blackhole for 60 s then recovery | Resumes without user action |
-| E14 | Packet reordering and duplication | Completes, verified |
-| E15 | MTU 1280 path | Completes |
-| E16 | Captive portal / proxy that breaks UDP | Detected by doctor; relay over HTTPS works |
-| E17 | Clock skew of ±1 h between peers | Offers and tickets still validate (use coarse TTL + monotonic local timers) |
-| E18 | 1000 mDNS peers in a conference LAN | Discovery bounded; UI list capped and paged |
-| E19 | Multiple interfaces (Wi-Fi + Ethernet + Docker bridge + VPN) | Best path chosen; virtual interfaces do not break discovery |
-| E20 | `--lan-only` with no LAN peer | Fails fast with explanation; never touches relay |
-| E21 | `--force-relay` | Peer never learns your direct IP (verify with packet capture) |
-| E22 | Peer dials with wrong key (impersonation attempt) | Connection fails authentication |
-| E23 | Port scan / random UDP at the endpoint port | No crash, no response beyond QUIC rules |
+| ID  | Case                                                         | Expected                                                                    |
+| --- | ------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| E01 | LAN only, no internet                                        | Works with relay disabled                                                   |
+| E02 | LAN with VLAN isolation (mDNS blocked)                       | Manual ticket works; `arc doctor` explains                                  |
+| E03 | Direct blocked by firewall                                   | Relay fallback; UI shows "relay"; upgrades when direct opens                |
+| E04 | Symmetric NAT both sides                                     | Relay path works; transfer completes                                        |
+| E05 | Relay unreachable and direct impossible                      | Clear failure, retry policy, no hang                                        |
+| E06 | Wi-Fi → Ethernet switch mid-transfer                         | Continues via multipath or reconnects and resumes                           |
+| E07 | Wi-Fi → cellular hotspot switch                              | Same                                                                        |
+| E08 | IP address change (DHCP renew)                               | Same                                                                        |
+| E09 | Laptop sleeps 10 min mid-transfer                            | Resumes on wake; no corruption                                              |
+| E10 | VPN turned on/off mid-transfer                               | Reconnect; resume                                                           |
+| E11 | IPv6-only / IPv4-only / dual stack                           | All work                                                                    |
+| E12 | 5% loss, 300 ms RTT, 10 Mbps                                 | Completes; throughput within a recorded envelope                            |
+| E13 | 100% blackhole for 60 s then recovery                        | Resumes without user action                                                 |
+| E14 | Packet reordering and duplication                            | Completes, verified                                                         |
+| E15 | MTU 1280 path                                                | Completes                                                                   |
+| E16 | Captive portal / proxy that breaks UDP                       | Detected by doctor; relay over HTTPS works                                  |
+| E17 | Clock skew of ±1 h between peers                             | Offers and tickets still validate (use coarse TTL + monotonic local timers) |
+| E18 | 1000 mDNS peers in a conference LAN                          | Discovery bounded; UI list capped and paged                                 |
+| E19 | Multiple interfaces (Wi-Fi + Ethernet + Docker bridge + VPN) | Best path chosen; virtual interfaces do not break discovery                 |
+| E20 | `--lan-only` with no LAN peer                                | Fails fast with explanation; never touches relay                            |
+| E21 | `--force-relay`                                              | Peer never learns your direct IP (verify with packet capture)               |
+| E22 | Peer dials with wrong key (impersonation attempt)            | Connection fails authentication                                             |
+| E23 | Port scan / random UDP at the endpoint port                  | No crash, no response beyond QUIC rules                                     |
 
 #### F. Concurrency and races
 
-| ID | Case | Expected |
-|---|---|---|
-| F01 | Offer arrives while another is being answered | Both tracked independently |
-| F02 | Accept on TUI and desktop notification at the same instant | One accepted, second ignored |
-| F03 | Accept after sender cancelled | "No longer available" |
-| F04 | Accept at the exact TTL expiry | Deterministic outcome (expired wins), message clear |
-| F05 | Revoke contact during transfer | Transfer aborted; keys purged |
-| F06 | Two daemons start at once | One wins the lock; other exits with message |
-| F07 | 100 concurrent small transfers | Bounded memory and FDs |
-| F08 | Config edited by two clients at once | Last-writer wins with version check; no torn file |
-| F09 | Event bus overflow with slow client | Progress dropped; state events retained |
-| F10 | Shutdown during active transfers | Graceful: persist state, close, restart resumes |
-| F11 | Panic in one transfer task | Isolated; others continue; daemon stays up |
-| F12 | Task cancellation at every await point (shuttle) | No leaked temp files, no stuck state |
-| F13 | Hash pool saturated while network idle | Backpressure; no deadlock |
-| F14 | Write queue full and network stalled | No deadlock; recovers |
-| F15 | FD exhaustion | Clear error; existing transfers unaffected |
+| ID  | Case                                                       | Expected                                            |
+| --- | ---------------------------------------------------------- | --------------------------------------------------- |
+| F01 | Offer arrives while another is being answered              | Both tracked independently                          |
+| F02 | Accept on TUI and desktop notification at the same instant | One accepted, second ignored                        |
+| F03 | Accept after sender cancelled                              | "No longer available"                               |
+| F04 | Accept at the exact TTL expiry                             | Deterministic outcome (expired wins), message clear |
+| F05 | Revoke contact during transfer                             | Transfer aborted; keys purged                       |
+| F06 | Two daemons start at once                                  | One wins the lock; other exits with message         |
+| F07 | 100 concurrent small transfers                             | Bounded memory and FDs                              |
+| F08 | Config edited by two clients at once                       | Last-writer wins with version check; no torn file   |
+| F09 | Event bus overflow with slow client                        | Progress dropped; state events retained             |
+| F10 | Shutdown during active transfers                           | Graceful: persist state, close, restart resumes     |
+| F11 | Panic in one transfer task                                 | Isolated; others continue; daemon stays up          |
+| F12 | Task cancellation at every await point (shuttle)           | No leaked temp files, no stuck state                |
+| F13 | Hash pool saturated while network idle                     | Backpressure; no deadlock                           |
+| F14 | Write queue full and network stalled                       | No deadlock; recovers                               |
+| F15 | FD exhaustion                                              | Clear error; existing transfers unaffected          |
 
 #### G. Identity, trust, pairing
 
-| ID | Case | Expected |
-|---|---|---|
-| G01 | Wrong pairing code | Fails; counts toward the 5-try limit |
-| G02 | Code reused | Rejected |
-| G03 | Code expired | Rejected |
-| G04 | MITM with attacker guessing | One guess per attempt (CPace property test) |
-| G05 | Two devices pair with the same code at once | Only one succeeds |
-| G06 | Same display name, different keys | Distinct contacts with different fingerprints; UI disambiguates |
-| G07 | Contact changes display name | Fingerprint unchanged; user sees the change |
-| G08 | New device added to a known identity | Verified by signature; user notified of "new device" |
-| G09 | Forged device record (bad signature) | Rejected |
-| G10 | Revoked identity tries to send | Dropped silently; logged |
-| G11 | Key file missing, corrupt, wrong mode | Refuse to start with fix instructions |
-| G12 | Keyring locked / unavailable (headless) | Passphrase flow or clear error |
-| G13 | Backup/restore of identity | Documented and tested; old devices still trusted |
-| G14 | Lost device | Revocation of one device without revoking the identity |
-| G15 | SAS mismatch | Pairing aborts; no contact saved |
+| ID  | Case                                        | Expected                                                        |
+| --- | ------------------------------------------- | --------------------------------------------------------------- |
+| G01 | Wrong pairing code                          | Fails; counts toward the 5-try limit                            |
+| G02 | Code reused                                 | Rejected                                                        |
+| G03 | Code expired                                | Rejected                                                        |
+| G04 | MITM with attacker guessing                 | One guess per attempt (CPace property test)                     |
+| G05 | Two devices pair with the same code at once | Only one succeeds                                               |
+| G06 | Same display name, different keys           | Distinct contacts with different fingerprints; UI disambiguates |
+| G07 | Contact changes display name                | Fingerprint unchanged; user sees the change                     |
+| G08 | New device added to a known identity        | Verified by signature; user notified of "new device"            |
+| G09 | Forged device record (bad signature)        | Rejected                                                        |
+| G10 | Revoked identity tries to send              | Dropped silently; logged                                        |
+| G11 | Key file missing, corrupt, wrong mode       | Refuse to start with fix instructions                           |
+| G12 | Keyring locked / unavailable (headless)     | Passphrase flow or clear error                                  |
+| G13 | Backup/restore of identity                  | Documented and tested; old devices still trusted                |
+| G14 | Lost device                                 | Revocation of one device without revoking the identity          |
+| G15 | SAS mismatch                                | Pairing aborts; no contact saved                                |
 
 #### H. Offers, notifications, acceptance
 
-| ID | Case | Expected |
-|---|---|---|
-| H01 | Offer to a contact that is offline | Queued; delivered on return; expires at TTL |
-| H02 | Offer to a contact with the daemon not installed | Delivered only when their `arc` runs; UI warns sender |
-| H03 | Notification daemon missing (Linux, no D-Bus) | Falls back to terminal bell and TUI banner; no crash |
-| H04 | Do-not-disturb / Focus mode on | Notification suppressed by OS; TUI and next-open banner still show it |
-| H05 | Notification permission denied (macOS/Windows) | Detected; guide user; fall back |
-| H06 | Notification buttons unsupported | Click-to-open path works |
-| H07 | Click on non-button banner | Opens details, never accepts |
-| H08 | Offer spam (1000 offers/min from a stranger) | Rate-limited; UI stays responsive; user can block in one key |
-| H09 | Offer with 10,000 names | Summary caps at 5; manifest fetched lazily |
-| H10 | Filename with ANSI escape sequences | Printed escaped; terminal state unchanged |
-| H11 | Filename containing U+202E so `gpj.exe` displays as `exe.jpg` | Shown with a visible escape marker |
-| H12 | Auto-accept rule with size cap | Over cap → falls to ask |
-| H13 | Auto-accept and disk nearly full | Refuses; notifies |
-| H14 | Decline with reason | Sender sees the reason |
-| H15 | Receiver accepts a subset; sender removes one file meanwhile | Missing file reported; others complete |
-| H16 | Quiet hours | No sound; offer waits in the inbox |
-| H17 | Push hook failure (ntfy down) | Retried with cap; never blocks core flow |
-| H18 | Push payload privacy | No names unless the user enabled it |
-| H19 | Two accounts on one machine | Separate sockets, data dirs, notifications |
-| H20 | Offer arrives while the game is running | Game pauses; banner takes focus; resume after |
+| ID  | Case                                                          | Expected                                                              |
+| --- | ------------------------------------------------------------- | --------------------------------------------------------------------- |
+| H01 | Offer to a contact that is offline                            | Queued; delivered on return; expires at TTL                           |
+| H02 | Offer to a contact with the daemon not installed              | Delivered only when their `arc` runs; UI warns sender                 |
+| H03 | Notification daemon missing (Linux, no D-Bus)                 | Falls back to terminal bell and TUI banner; no crash                  |
+| H04 | Do-not-disturb / Focus mode on                                | Notification suppressed by OS; TUI and next-open banner still show it |
+| H05 | Notification permission denied (macOS/Windows)                | Detected; guide user; fall back                                       |
+| H06 | Notification buttons unsupported                              | Click-to-open path works                                              |
+| H07 | Click on non-button banner                                    | Opens details, never accepts                                          |
+| H08 | Offer spam (1000 offers/min from a stranger)                  | Rate-limited; UI stays responsive; user can block in one key          |
+| H09 | Offer with 10,000 names                                       | Summary caps at 5; manifest fetched lazily                            |
+| H10 | Filename with ANSI escape sequences                           | Printed escaped; terminal state unchanged                             |
+| H11 | Filename containing U+202E so `gpj.exe` displays as `exe.jpg` | Shown with a visible escape marker                                    |
+| H12 | Auto-accept rule with size cap                                | Over cap → falls to ask                                               |
+| H13 | Auto-accept and disk nearly full                              | Refuses; notifies                                                     |
+| H14 | Decline with reason                                           | Sender sees the reason                                                |
+| H15 | Receiver accepts a subset; sender removes one file meanwhile  | Missing file reported; others complete                                |
+| H16 | Quiet hours                                                   | No sound; offer waits in the inbox                                    |
+| H17 | Push hook failure (ntfy down)                                 | Retried with cap; never blocks core flow                              |
+| H18 | Push payload privacy                                          | No names unless the user enabled it                                   |
+| H19 | Two accounts on one machine                                   | Separate sockets, data dirs, notifications                            |
+| H20 | Offer arrives while the game is running                       | Game pauses; banner takes focus; resume after                         |
 
 #### I. Daemon, IPC, CLI
 
-| ID | Case | Expected |
-|---|---|---|
-| I01 | Socket exists but daemon dead | Cleaned, restarted |
-| I02 | Socket owned by another user | Refuse; message |
-| I03 | Client and daemon version mismatch | Handshake error; offer restart |
-| I04 | Malformed JSON-RPC from a local process | Error reply; connection closed after threshold |
-| I05 | Huge IPC message | Capped |
-| I06 | Daemon crash during client session | Client reconnects, replays events from cursor |
-| I07 | Two clients (TUI + CLI) at once | Both receive events |
-| I08 | `arc send` with stdout piped | Plain lines, no escape codes |
-| I09 | `--json` stream schema stability | Snapshot test per release |
-| I10 | SIGINT / SIGTERM / SIGHUP / SIGPIPE in CLI | Defined exit code; transfer continues in the daemon unless cancelled |
-| I11 | Windows Ctrl+C and Ctrl+Break | Same |
-| I12 | Run as root / Administrator | Warn; refuse to write into system directories by default |
-| I13 | Read-only home dir / missing `$HOME` / odd `$XDG_*` | Fallback dirs; clear errors |
-| I14 | Data dir on a network home (NFS) with no locking | Detect; warn |
-| I15 | Upgrade daemon while transfers run | Drain, persist, restart, resume |
-| I16 | Downgrade to older version with newer DB schema | Refuse with message; never corrupt |
-| I17 | Config file with unknown keys / wrong types | Warn, ignore unknown, reject wrong types |
-| I18 | Locale and encoding (Turkish İ, CJK, RTL) | Correct display and sorting |
+| ID  | Case                                                | Expected                                                             |
+| --- | --------------------------------------------------- | -------------------------------------------------------------------- |
+| I01 | Socket exists but daemon dead                       | Cleaned, restarted                                                   |
+| I02 | Socket owned by another user                        | Refuse; message                                                      |
+| I03 | Client and daemon version mismatch                  | Handshake error; offer restart                                       |
+| I04 | Malformed JSON-RPC from a local process             | Error reply; connection closed after threshold                       |
+| I05 | Huge IPC message                                    | Capped                                                               |
+| I06 | Daemon crash during client session                  | Client reconnects, replays events from cursor                        |
+| I07 | Two clients (TUI + CLI) at once                     | Both receive events                                                  |
+| I08 | `arc send` with stdout piped                        | Plain lines, no escape codes                                         |
+| I09 | `--json` stream schema stability                    | Snapshot test per release                                            |
+| I10 | SIGINT / SIGTERM / SIGHUP / SIGPIPE in CLI          | Defined exit code; transfer continues in the daemon unless cancelled |
+| I11 | Windows Ctrl+C and Ctrl+Break                       | Same                                                                 |
+| I12 | Run as root / Administrator                         | Warn; refuse to write into system directories by default             |
+| I13 | Read-only home dir / missing `$HOME` / odd `$XDG_*` | Fallback dirs; clear errors                                          |
+| I14 | Data dir on a network home (NFS) with no locking    | Detect; warn                                                         |
+| I15 | Upgrade daemon while transfers run                  | Drain, persist, restart, resume                                      |
+| I16 | Downgrade to older version with newer DB schema     | Refuse with message; never corrupt                                   |
+| I17 | Config file with unknown keys / wrong types         | Warn, ignore unknown, reject wrong types                             |
+| I18 | Locale and encoding (Turkish İ, CJK, RTL)           | Correct display and sorting                                          |
 
 #### J. TUI and games
 
-| ID | Case | Expected |
-|---|---|---|
-| J01 | Terminal 20×5 / 40×10 / 300×100 | Minimum-size message or adaptive layout; no crash |
-| J02 | Resize every frame for 10 s | No flicker storm; no crash |
-| J03 | No colour / 16 / 256 / truecolor | All render legibly |
-| J04 | No Unicode (Linux console, `TERM=linux`) | ASCII fallback for blocks and QR |
-| J05 | Windows Terminal, conhost, PowerShell, Git Bash, WSL | Works or clear message |
-| J06 | tmux / screen / zellij | Works; synchronized output safe |
-| J07 | SSH with 200 ms latency | Frame rate auto-lowers; input remains responsive |
-| J08 | Paste of a 1 MB string into an input | Bracketed paste handled; no freeze |
-| J09 | Terminal closed (SIGHUP) | Daemon keeps transferring |
-| J10 | Crash inside TUI | Terminal restored (cursor, raw mode, alt screen) |
-| J11 | Screen reader / reduce-motion | Plain mode available |
-| J12 | Dino: same seed, same inputs | Same state hash at every frame |
-| J13 | Dino: jump at frame 0, hold duck without key-up | No stuck states; timed release works |
+| ID  | Case                                                    | Expected                                                                         |
+| --- | ------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| J01 | Terminal 20×5 / 40×10 / 300×100                         | Minimum-size message or adaptive layout; no crash                                |
+| J02 | Resize every frame for 10 s                             | No flicker storm; no crash                                                       |
+| J03 | No colour / 16 / 256 / truecolor                        | All render legibly                                                               |
+| J04 | No Unicode (Linux console, `TERM=linux`)                | ASCII fallback for blocks and QR                                                 |
+| J05 | Windows Terminal, conhost, PowerShell, Git Bash, WSL    | Works or clear message                                                           |
+| J06 | tmux / screen / zellij                                  | Works; synchronized output safe                                                  |
+| J07 | SSH with 200 ms latency                                 | Frame rate auto-lowers; input remains responsive                                 |
+| J08 | Paste of a 1 MB string into an input                    | Bracketed paste handled; no freeze                                               |
+| J09 | Terminal closed (SIGHUP)                                | Daemon keeps transferring                                                        |
+| J10 | Crash inside TUI                                        | Terminal restored (cursor, raw mode, alt screen)                                 |
+| J11 | Screen reader / reduce-motion                           | Plain mode available                                                             |
+| J12 | Dino: same seed, same inputs                            | Same state hash at every frame                                                   |
+| J13 | Dino: jump at frame 0, hold duck without key-up         | No stuck states; timed release works                                             |
 | J14 | Dino: speed cap and obstacle fairness (always passable) | Property test: every generated obstacle sequence is survivable with legal inputs |
-| J15 | Snake: reverse into self, rapid double key, wall wrap | Correct rules; no instant death from buffered keys |
-| J16 | Snake: board full | Win state |
-| J17 | Game CPU use | ≤ 5% of one core at 30 FPS on CI runner class |
-| J18 | Game running, transfer completes | Freeze + banner |
-| J19 | Game running, transfer fails | Freeze + error + retry key |
-| J20 | Game running, client quits | Transfer continues in the daemon |
-| J21 | Offer or error arrives | Game pauses |
-| J22 | High-score file corrupt / read-only | Ignore with warning |
+| J15 | Snake: reverse into self, rapid double key, wall wrap   | Correct rules; no instant death from buffered keys                               |
+| J16 | Snake: board full                                       | Win state                                                                        |
+| J17 | Game CPU use                                            | ≤ 5% of one core at 30 FPS on CI runner class                                    |
+| J18 | Game running, transfer completes                        | Freeze + banner                                                                  |
+| J19 | Game running, transfer fails                            | Freeze + error + retry key                                                       |
+| J20 | Game running, client quits                              | Transfer continues in the daemon                                                 |
+| J21 | Offer or error arrives                                  | Game pauses                                                                      |
+| J22 | High-score file corrupt / read-only                     | Ignore with warning                                                              |
 
 #### K. Packaging and platform
 
-| ID | Case | Expected |
-|---|---|---|
-| K01 | `npm i -g arc-share` on each OS/arch/libc | `arc --version` works |
-| K02 | Install with `--ignore-scripts` | Works (no install scripts exist) |
-| K03 | Install with `--omit=optional` | Clear error: platform binary missing |
-| K04 | Alpine (musl) / Debian (glibc) / old glibc | Correct variant selected or clear message |
-| K05 | Node 20 / 22 / 24 / newest | 22+ works; older fails with a clear message |
-| K06 | `npx arc-share` cold cache | Works |
-| K07 | Corporate proxy / offline npm mirror | Works with mirrored optional packages |
-| K08 | Package contents audit | No source maps with secrets, no test keys, correct files list |
-| K09 | Provenance and signature verification | `npm audit signatures` passes |
-| K10 | macOS Gatekeeper / quarantine on the binary | Signed + notarised binary runs |
-| K11 | Windows SmartScreen / AV false positive | Signed binary; document |
-| K12 | Binary integrity | Checksums published; reproducible build check |
-| K13 | Running two different versions side by side | Separate sockets or clear conflict message |
-| K14 | Uninstall | `arc daemon uninstall` removes service, socket, optionally data |
-| K15 | ARM Linux (Raspberry Pi) | Works |
-| K16 | Docker image run (non-root, read-only rootfs) | Works with mounted volume |
+| ID  | Case                                          | Expected                                                        |
+| --- | --------------------------------------------- | --------------------------------------------------------------- |
+| K01 | `npm i -g arc-share` on each OS/arch/libc     | `arc --version` works                                           |
+| K02 | Install with `--ignore-scripts`               | Works (no install scripts exist)                                |
+| K03 | Install with `--omit=optional`                | Clear error: platform binary missing                            |
+| K04 | Alpine (musl) / Debian (glibc) / old glibc    | Correct variant selected or clear message                       |
+| K05 | Node 20 / 22 / 24 / newest                    | 22+ works; older fails with a clear message                     |
+| K06 | `npx arc-share` cold cache                    | Works                                                           |
+| K07 | Corporate proxy / offline npm mirror          | Works with mirrored optional packages                           |
+| K08 | Package contents audit                        | No source maps with secrets, no test keys, correct files list   |
+| K09 | Provenance and signature verification         | `npm audit signatures` passes                                   |
+| K10 | macOS Gatekeeper / quarantine on the binary   | Signed + notarised binary runs                                  |
+| K11 | Windows SmartScreen / AV false positive       | Signed binary; document                                         |
+| K12 | Binary integrity                              | Checksums published; reproducible build check                   |
+| K13 | Running two different versions side by side   | Separate sockets or clear conflict message                      |
+| K14 | Uninstall                                     | `arc daemon uninstall` removes service, socket, optionally data |
+| K15 | ARM Linux (Raspberry Pi)                      | Works                                                           |
+| K16 | Docker image run (non-root, read-only rootfs) | Works with mounted volume                                       |
 
 #### L. Resource exhaustion and abuse
 
-| ID | Case | Expected |
-|---|---|---|
-| L01 | Peer opens 10,000 streams | Per-peer stream cap |
-| L02 | Peer sends endless manifest | Cap, close, penalise |
-| L03 | Peer requests the same range repeatedly | Rate-limited |
-| L04 | Memory under 100 concurrent 10 GiB transfers | Within budget; no OOM |
-| L05 | History DB growth over a year | Retention (200 transfers or 90 days) enforced |
-| L06 | Log file growth | Rotated, size-capped |
-| L07 | Temp dir leaks after 1000 failed transfers | Cleaned by janitor on start and daily |
-| L08 | Relay abuse (self-hosted) | Relay config limits documented |
-| L09 | Decompression or archive bombs | N/A (no auto-extract); keep it that way |
-| L10 | Pending-offer store growth | Capped at 20 total; oldest expired first |
+| ID  | Case                                         | Expected                                      |
+| --- | -------------------------------------------- | --------------------------------------------- |
+| L01 | Peer opens 10,000 streams                    | Per-peer stream cap                           |
+| L02 | Peer sends endless manifest                  | Cap, close, penalise                          |
+| L03 | Peer requests the same range repeatedly      | Rate-limited                                  |
+| L04 | Memory under 100 concurrent 10 GiB transfers | Within budget; no OOM                         |
+| L05 | History DB growth over a year                | Retention (200 transfers or 90 days) enforced |
+| L06 | Log file growth                              | Rotated, size-capped                          |
+| L07 | Temp dir leaks after 1000 failed transfers   | Cleaned by janitor on start and daily         |
+| L08 | Relay abuse (self-hosted)                    | Relay config limits documented                |
+| L09 | Decompression or archive bombs               | N/A (no auto-extract); keep it that way       |
+| L10 | Pending-offer store growth                   | Capped at 20 total; oldest expired first      |
 
 ---
 
@@ -1021,18 +1021,18 @@ Keep the multi-stage `cargo-chef` build with a static musl target for `arcd` and
 
 ### 12.3 CI jobs
 
-| Job | Runs |
-|---|---|
-| `lint` | `cargo fmt --check`, `clippy -D warnings`, `eslint`, `tsc --noEmit` |
-| `test-rust` | nextest on 4 OS/arch combos |
-| `test-node` | vitest + TUI e2e on 3 OSes |
-| `sim` | turmoil + shuttle + loom suites, 3 seeds minimum plus a nightly random-seed run |
-| `integration` | Docker/netns scenarios (E-series) |
-| `fuzz-nightly` | cargo-fuzz targets, time-boxed |
-| `bench` | micro-benchmarks, regression guard |
+| Job            | Runs                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------ |
+| `lint`         | `cargo fmt --check`, `clippy -D warnings`, `eslint`, `tsc --noEmit`                                    |
+| `test-rust`    | nextest on 4 OS/arch combos                                                                            |
+| `test-node`    | vitest + TUI e2e on 3 OSes                                                                             |
+| `sim`          | turmoil + shuttle + loom suites, 3 seeds minimum plus a nightly random-seed run                        |
+| `integration`  | Docker/netns scenarios (E-series)                                                                      |
+| `fuzz-nightly` | cargo-fuzz targets, time-boxed                                                                         |
+| `bench`        | micro-benchmarks, regression guard                                                                     |
 | `supply-chain` | `cargo-deny`, `cargo-audit`, `cargo-vet` (from Phase 10), `npm audit signatures`, lockfile diff review |
-| `package` | build all 8 targets, `npm pack --ignore-scripts`, install smoke test per target |
-| `release` | tag-triggered; trusted publishing + provenance; checksums; signing |
+| `package`      | build all 8 targets, `npm pack --ignore-scripts`, install smoke test per target                        |
+| `release`      | tag-triggered; trusted publishing + provenance; checksums; signing                                     |
 
 Toolchain: Rust stable pinned in `rust-toolchain.toml` (edition 2024), MSRV policy documented. Node 22 LTS in CI plus the newest Node.
 
@@ -1042,16 +1042,16 @@ Toolchain: Rust stable pinned in `rust-toolchain.toml` (edition 2024), MSRV poli
 
 ### 13.1 Mechanisms
 
-| Layer | Mechanism | Library |
-|---|---|---|
-| Transport | QUIC + TLS 1.3, raw public keys as endpoint IDs | iroh (noq + rustls) |
-| First contact | CPace (balanced PAKE) + optional SAS | `cpace` (audited), fallback `opaque-ke` |
-| Identity | Ed25519 identity key signs Ed25519 device keys | `ed25519-dalek` |
-| Content integrity | BLAKE3 / bao verified streaming | `blake3`, `bao-tree` |
-| Keys at rest | OS keyring; `age` passphrase file fallback | `keyring`, `age` |
-| Local IPC | Unix socket 0600 / named pipe ACL; no TCP | std / `tokio` |
-| Received files | Sanitised paths, atomic publish, quarantine marker, no exec | `arc-fsx` |
-| Supply chain | deny/audit/vet, provenance, no install scripts | see §13.4 |
+| Layer             | Mechanism                                                   | Library                                 |
+| ----------------- | ----------------------------------------------------------- | --------------------------------------- |
+| Transport         | QUIC + TLS 1.3, raw public keys as endpoint IDs             | iroh (noq + rustls)                     |
+| First contact     | CPace (balanced PAKE) + optional SAS                        | `cpace` (audited), fallback `opaque-ke` |
+| Identity          | Ed25519 identity key signs Ed25519 device keys              | `ed25519-dalek`                         |
+| Content integrity | BLAKE3 / bao verified streaming                             | `blake3`, `bao-tree`                    |
+| Keys at rest      | OS keyring; `age` passphrase file fallback                  | `keyring`, `age`                        |
+| Local IPC         | Unix socket 0600 / named pipe ACL; no TCP                   | std / `tokio`                           |
+| Received files    | Sanitised paths, atomic publish, quarantine marker, no exec | `arc-fsx`                               |
+| Supply chain      | deny/audit/vet, provenance, no install scripts              | see §13.4                               |
 
 ### 13.2 Threat model
 
@@ -1084,42 +1084,42 @@ Test with A08, H10, H11.
 
 ## 14. Feature backlog
 
-| Feature | Label | Notes |
-|---|---|---|
-| Browsable folder shares, selective download | Planned (Phase 8) | iroh-blobs collections / our manifest |
-| `.arcignore` | Planned (Phase 8) | Gitignore-style |
-| Live folder shares (`arc watch`) | Experimental | `notify` crate; new manifest hash per change |
-| Bandwidth throttling | Planned | Per transfer and global |
-| Short note on a transfer | Planned | Part of `Offer` |
-| Clipboard send | Optional | Small special case of a transfer |
-| Multi-peer swarming | Research | After single-peer is fast and stable |
-| Encrypted offer mailbox + push wake-up | Experimental | Stores only the signed offer, never file data |
-| Nearby-devices radar view | Optional | Visual layer over mDNS |
-| Ping my other device | Optional | Warpinator / KDE Connect idea |
-| NFC tap-to-pair (Android) | Deferred | |
-| Signed introductions ("A vouches for B") | Research | Local only |
-| More games (Tetris, 2048, Minesweeper) | Optional | Via game plugin API |
-| Global signed identity directory | Deferred | Via pkarr/DNS, only if first-contact discovery becomes a real need |
-| Sparse-file aware transfer | Research | See B06 |
+| Feature                                     | Label             | Notes                                                              |
+| ------------------------------------------- | ----------------- | ------------------------------------------------------------------ |
+| Browsable folder shares, selective download | Planned (Phase 8) | iroh-blobs collections / our manifest                              |
+| `.arcignore`                                | Planned (Phase 8) | Gitignore-style                                                    |
+| Live folder shares (`arc watch`)            | Experimental      | `notify` crate; new manifest hash per change                       |
+| Bandwidth throttling                        | Planned           | Per transfer and global                                            |
+| Short note on a transfer                    | Planned           | Part of `Offer`                                                    |
+| Clipboard send                              | Optional          | Small special case of a transfer                                   |
+| Multi-peer swarming                         | Research          | After single-peer is fast and stable                               |
+| Encrypted offer mailbox + push wake-up      | Experimental      | Stores only the signed offer, never file data                      |
+| Nearby-devices radar view                   | Optional          | Visual layer over mDNS                                             |
+| Ping my other device                        | Optional          | Warpinator / KDE Connect idea                                      |
+| NFC tap-to-pair (Android)                   | Deferred          |                                                                    |
+| Signed introductions ("A vouches for B")    | Research          | Local only                                                         |
+| More games (Tetris, 2048, Minesweeper)      | Optional          | Via game plugin API                                                |
+| Global signed identity directory            | Deferred          | Via pkarr/DNS, only if first-contact discovery becomes a real need |
+| Sparse-file aware transfer                  | Research          | See B06                                                            |
 
 ---
 
 ## 15. Open decisions (write an ADR for each before the named phase)
 
-| ID | Decision | Before | Notes |
-|---|---|---|---|
-| D1 | `blobs` vs `stripe` data plane | Phase 3 | Gate G1 |
-| D2 | Congestion controller default | Phase 3 | Benchmark by path class; re-run each iroh upgrade |
-| D3 | Game rendering technique | Phase 6 | Spike result |
-| D4 | macOS notifier helper app: sign, notarise, ship inside platform package | Phase 4 | |
-| D5 | PAKE crate (`cpace` vs `opaque-ke`) and crate availability | Phase 4 | |
-| D6 | npm package and command names; collision check | Phase 0 | |
-| D7 | Key rotation and recovery policy | Phase 10 | Also covers lost-device flow (G14) |
-| D8 | Headless trust-store encryption story | Phase 4 | |
-| D9 | `redb` major version: iroh-blobs' fs-store uses redb 2.6; the old plan pinned 4.1. Two majors can coexist but add size | Phase 1 | Verify current versions; prefer one major if possible |
-| D10 | Minimum Node version policy (22 now) | Phase 5 | |
-| D11 | Sparse files, empty directories, permissions-preserve defaults | Phase 2 | B03, B06, C20–C22 |
-| D12 | Offer TTL and outbox defaults (24 h, backoff) | Phase 4 | |
+| ID  | Decision                                                                                                               | Before   | Notes                                                 |
+| --- | ---------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------- |
+| D1  | `blobs` vs `stripe` data plane                                                                                         | Phase 3  | Gate G1                                               |
+| D2  | Congestion controller default                                                                                          | Phase 3  | Benchmark by path class; re-run each iroh upgrade     |
+| D3  | Game rendering technique                                                                                               | Phase 6  | Spike result                                          |
+| D4  | macOS notifier helper app: sign, notarise, ship inside platform package                                                | Phase 4  |                                                       |
+| D5  | PAKE crate (`cpace` vs `opaque-ke`) and crate availability                                                             | Phase 4  |                                                       |
+| D6  | npm package and command names; collision check                                                                         | Phase 0  |                                                       |
+| D7  | Key rotation and recovery policy                                                                                       | Phase 10 | Also covers lost-device flow (G14)                    |
+| D8  | Headless trust-store encryption story                                                                                  | Phase 4  |                                                       |
+| D9  | `redb` major version: iroh-blobs' fs-store uses redb 2.6; the old plan pinned 4.1. Two majors can coexist but add size | Phase 1  | Verify current versions; prefer one major if possible |
+| D10 | Minimum Node version policy (22 now)                                                                                   | Phase 5  |                                                       |
+| D11 | Sparse files, empty directories, permissions-preserve defaults                                                         | Phase 2  | B03, B06, C20–C22                                     |
+| D12 | Offer TTL and outbox defaults (24 h, backoff)                                                                          | Phase 4  |                                                       |
 
 ---
 
@@ -1127,13 +1127,13 @@ Test with A08, H10, H11.
 
 Two devices still need some physical link first. Arc tries, in order, and stops at the first that works:
 
-| # | Method | Speed | Notes |
-|---|---|---|---|
-| 1 | Direct wireless link (Wi-Fi Direct / Wi-Fi Aware / Multipeer) | Normal Wi-Fi | No router. Platform APIs differ. |
-| 2 | One device becomes a hotspot, the other joins | Normal Wi-Fi | The pairing code can double as the hotspot password. |
-| 3 | USB cable (network-over-USB) | Fast, most reliable | |
-| 4 | Bluetooth | Slow | Useful for discovery and tiny files. iroh 0.97+ supports custom transports, so a BLE transport is possible (Research). |
-| 5 | USB drive / SD card | Drive speed | Always available. Arc can export an offer bundle with verification data and import it on the other side. |
+| #   | Method                                                        | Speed               | Notes                                                                                                                  |
+| --- | ------------------------------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| 1   | Direct wireless link (Wi-Fi Direct / Wi-Fi Aware / Multipeer) | Normal Wi-Fi        | No router. Platform APIs differ.                                                                                       |
+| 2   | One device becomes a hotspot, the other joins                 | Normal Wi-Fi        | The pairing code can double as the hotspot password.                                                                   |
+| 3   | USB cable (network-over-USB)                                  | Fast, most reliable |                                                                                                                        |
+| 4   | Bluetooth                                                     | Slow                | Useful for discovery and tiny files. iroh 0.97+ supports custom transports, so a BLE transport is possible (Research). |
+| 5   | USB drive / SD card                                           | Drive speed         | Always available. Arc can export an offer bundle with verification data and import it on the other side.               |
 
 Once any link exists, everything else in this plan works unchanged.
 
@@ -1143,20 +1143,20 @@ Once any link exists, everything else in this plan works unchanged.
 
 These items came from memory or secondary sources and need a quick check against the current crate or package page.
 
-| Item | Check |
-|---|---|
-| `iroh` 1.x exact version, `iroh-blobs` 0.104.x API, `iroh-mdns-address-lookup` version | docs.rs / crates.io |
-| `blake3` mmap + rayon feature flag names | docs.rs |
-| iroh-blobs provider-side authorization hook (for `--approve`) | iroh-blobs docs |
-| `cpace` (1Password) published on crates.io? version? | crates.io (GitHub showed no releases) |
-| `ts-rs` / `specta` current state for TS codegen | crates.io |
-| `notify-rust` action support per OS; Windows toast crate; macOS helper design | Spike 4 |
-| `keyring` crate behaviour on headless Linux | docs |
-| `node-pty`, `@xterm/headless`, `ink-testing-library` versions with Node 22+ | npm |
-| Ink 7 Kitty keyboard support and alternate-screen details | Ink release notes |
-| Public relay policy for iroh 1.x (limits, availability) | docs.iroh.computer |
-| `fast-apple-datapath` feature name and effect | iroh Cargo features |
-| npm names `arc-share`, scope `@arc-share`, command `arc` | npm registry |
+| Item                                                                                   | Check                                 |
+| -------------------------------------------------------------------------------------- | ------------------------------------- |
+| `iroh` 1.x exact version, `iroh-blobs` 0.104.x API, `iroh-mdns-address-lookup` version | docs.rs / crates.io                   |
+| `blake3` mmap + rayon feature flag names                                               | docs.rs                               |
+| iroh-blobs provider-side authorization hook (for `--approve`)                          | iroh-blobs docs                       |
+| `cpace` (1Password) published on crates.io? version?                                   | crates.io (GitHub showed no releases) |
+| `ts-rs` / `specta` current state for TS codegen                                        | crates.io                             |
+| `notify-rust` action support per OS; Windows toast crate; macOS helper design          | Spike 4                               |
+| `keyring` crate behaviour on headless Linux                                            | docs                                  |
+| `node-pty`, `@xterm/headless`, `ink-testing-library` versions with Node 22+            | npm                                   |
+| Ink 7 Kitty keyboard support and alternate-screen details                              | Ink release notes                     |
+| Public relay policy for iroh 1.x (limits, availability)                                | docs.iroh.computer                    |
+| `fast-apple-datapath` feature name and effect                                          | iroh Cargo features                   |
+| npm names `arc-share`, scope `@arc-share`, command `arc`                               | npm registry                          |
 
 ---
 
@@ -1178,4 +1178,3 @@ These items came from memory or secondary sources and need a quick check against
 - 1Password `cpace` (Cure53-audited CPace): https://github.com/1Password/cpace
 - turmoil: https://github.com/tokio-rs/turmoil
 - notify-rust platform notes: https://docs.rs/notify-rust/
-
