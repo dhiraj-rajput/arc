@@ -1,0 +1,116 @@
+name: Build packages
+
+# Builds arcd for all eight targets on native runners, tests the shipped binary and packs it.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.package }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: darwin-arm64, target: aarch64-apple-darwin, runner: macos-15 }
+          - { package: darwin-x64, target: x86_64-apple-darwin, runner: macos-15-intel }
+          # The oldest supported images keep the required glibc version low.
+          - { package: linux-x64-gnu, target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { package: linux-x64-musl, target: x86_64-unknown-linux-musl, runner: ubuntu-22.04 }
+          - { package: linux-arm64-gnu, target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+          - { package: linux-arm64-musl, target: aarch64-unknown-linux-musl, runner: ubuntu-22.04-arm }
+          - { package: win32-x64-msvc, target: x86_64-pc-windows-msvc, runner: windows-latest }
+          - { package: win32-arm64-msvc, target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # Link the C runtime statically so users do not need the Visual C++ redistributable.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      - if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # ring needs clang to assemble for Windows on ARM.
+      - if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "C:\Program Files\LLVM\bin"
+      - run: cargo build --locked --release -p arcd --target ${{ matrix.target }}
+
+      - name: Check linkage (musl must be static)
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          bin=target/${{ matrix.target }}/release/arcd
+          if readelf -d "$bin" | grep -q NEEDED || readelf -l "$bin" | grep -q INTERP; then
+            echo "::error::$bin is not statically linked"; exit 1
+          fi
+      - name: Check the oldest usable glibc
+        if: endsWith(matrix.target, '-gnu')
+        run: |
+          bin=target/${{ matrix.target }}/release/arcd
+          needed=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "requires glibc $needed"
+          if [ "$(printf '%s\n2.35\n' "$needed" | sort -V | tail -1)" != "2.35" ]; then
+            echo "::error::requires glibc newer than 2.35"; exit 1
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+
+      - name: End to end with the release binary
+        shell: bash
+        run: |
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=.exe
+          ARC_DAEMON_BIN="$PWD/target/${{ matrix.target }}/release/arcd$ext" node scripts/e2e-two-daemons.mjs
+
+      - name: Pack
+        shell: bash
+        run: |
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=.exe
+          built="target/${{ matrix.target }}/release/arcd$ext"
+          bun run scripts/gen-platform-pkgs.ts --only ${{ matrix.package }} --bin "$built"
+          mkdir -p out/npm out/bin smoke
+          npm pack ./packages/platform/arcd-${{ matrix.package }} --pack-destination out/npm
+          npm pack ./packages/arc-share --pack-destination smoke
+          cp "$built" "out/bin/arcd-${{ matrix.package }}$ext"
+
+      - name: Install smoke test
+        if: ${{ !endsWith(matrix.target, '-musl') }}
+        shell: bash
+        run: node .github/scripts/smoke-install.mjs smoke/arc-share-*.tgz out/npm/*.tgz
+      # The musl package is only selected on a musl system.
+      - name: Install smoke test (Alpine)
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w node:22-alpine \
+            sh -c 'node .github/scripts/smoke-install.mjs smoke/arc-share-*.tgz out/npm/*.tgz'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.package }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

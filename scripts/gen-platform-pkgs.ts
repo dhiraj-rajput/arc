@@ -6,16 +6,23 @@ interface PlatformPackageSpec {
   libc?: string[] | undefined;
 }
 
+interface Repository {
+  type: string;
+  url: string;
+}
+
 interface GeneratedPlatformManifest {
   name: string;
   version: string;
   description: string;
   license: string;
+  repository?: Repository;
   os: string[];
   cpu: string[];
   libc?: string[];
   files: string[];
   engines: { node: string };
+  publishConfig: { access: "public" };
 }
 
 const PLATFORM_PACKAGES: readonly PlatformPackageSpec[] = [
@@ -73,6 +80,8 @@ const PLATFORM_PACKAGES: readonly PlatformPackageSpec[] = [
   },
 ];
 
+// Usage: bun run scripts/gen-platform-pkgs.ts [--root <package.json>] [--out <dir>]
+//        [--only <target, e.g. linux-x64-gnu> [--bin <built arcd>]]
 async function run(): Promise<void> {
   const fs = await import("node:fs");
   const path = await import("node:path");
@@ -83,6 +92,8 @@ async function run(): Promise<void> {
     options: {
       root: { type: "string" },
       out: { type: "string" },
+      only: { type: "string" },
+      bin: { type: "string" },
     },
     strict: true,
   });
@@ -97,30 +108,53 @@ async function run(): Promise<void> {
   const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8")) as {
     version?: unknown;
     license?: unknown;
+    repository?: Repository;
   };
   if (typeof rootPkg.version !== "string" || rootPkg.version.length === 0) {
     throw new Error(`Invalid or missing version in ${rootPkgPath}`);
   }
   const license = typeof rootPkg.license === "string" ? rootPkg.license : "MIT OR Apache-2.0";
+  // npm provenance rejects a package whose repository does not match the publishing repository.
+  const slug = process.env.GITHUB_REPOSITORY;
+  const repository =
+    rootPkg.repository ??
+    (slug ? { type: "git", url: `git+https://github.com/${slug}.git` } : undefined);
+
+  const specs = values.only
+    ? PLATFORM_PACKAGES.filter((spec) => spec.dirName === `arcd-${values.only}`)
+    : PLATFORM_PACKAGES;
+  if (specs.length === 0) {
+    throw new Error(`Unknown target "${values.only}"`);
+  }
+  if (values.bin !== undefined && values.only === undefined) {
+    throw new Error("--bin requires --only <target>");
+  }
+
+  const licenseText = ["LICENSE-MIT", "LICENSE-APACHE"]
+    .map((name) => fs.readFileSync(path.join(repoRoot, name), "utf8"))
+    .join("\n\n");
 
   fs.mkdirSync(outDir, { recursive: true });
   const generated: Array<{ dir: string; manifest: GeneratedPlatformManifest }> = [];
 
-  for (const spec of PLATFORM_PACKAGES) {
+  for (const spec of specs) {
     const pkgDir = path.join(outDir, spec.dirName);
     const binDir = path.join(pkgDir, "bin");
     fs.mkdirSync(binDir, { recursive: true });
+    const target = spec.dirName.replace(/^arcd-/, "");
 
     const manifest: GeneratedPlatformManifest = {
       name: spec.packageName,
       version: rootPkg.version,
-      description: `Prebuilt arcd daemon binary for ${spec.dirName.replace(/^arcd-/, "")}`,
+      description: `Prebuilt arcd daemon binary for ${target}`,
       license,
+      ...(repository ? { repository } : {}),
       os: spec.os,
       cpu: spec.cpu,
       ...(spec.libc ? { libc: spec.libc } : {}),
       files: ["bin"],
       engines: { node: ">=22.0.0" },
+      publishConfig: { access: "public" },
     };
 
     fs.writeFileSync(
@@ -128,6 +162,23 @@ async function run(): Promise<void> {
       `${JSON.stringify(manifest, null, 2)}\n`,
       "utf8",
     );
+    // npm always packs README and LICENSE, whatever `files` says.
+    fs.writeFileSync(
+      path.join(pkgDir, "README.md"),
+      `# ${spec.packageName}\n\nPrebuilt \`arcd\` for ${target}. Install \`arc-share\` instead of this package.\n`,
+      "utf8",
+    );
+    fs.writeFileSync(path.join(pkgDir, "LICENSE"), licenseText, "utf8");
+
+    if (values.bin !== undefined) {
+      if (fs.statSync(values.bin).size === 0) {
+        throw new Error(`Binary is empty: ${values.bin}`);
+      }
+      const dest = path.join(binDir, spec.os[0] === "win32" ? "arcd.exe" : "arcd");
+      fs.copyFileSync(values.bin, dest);
+      // CI artifact transfers drop the executable bit.
+      fs.chmodSync(dest, 0o755);
+    }
     generated.push({ dir: pkgDir, manifest });
   }
 
