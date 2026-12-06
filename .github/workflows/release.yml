@@ -1,0 +1,167 @@
+name: Release
+
+# Needs one-time setup on npmjs.com and GitHub; see .github/RELEASING.md.
+# npm checks the name of this file against the trusted publisher, so keep publishing in it.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Check Tag and Versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: node .github/scripts/check-release.mjs "$GITHUB_REF_NAME"
+      - name: The tagged commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+  ci:
+    name: CI
+    needs: verify
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build
+    needs: verify
+    uses: ./.github/workflows/build.yml
+
+  assemble:
+    name: Checksums and Draft Release
+    needs: [ci, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: downloaded
+          merge-multiple: true
+      - name: Collect release files
+        run: |
+          mkdir release
+          cp downloaded/npm/*.tgz downloaded/bin/* release/
+          npm pack ./packages/arc-share --pack-destination release
+          packages=(release/*.tgz)
+          [ "${#packages[@]}" -eq 9 ] || { echo "::error::expected 9 npm packages, found ${#packages[@]}"; exit 1; }
+          (cd release && sha256sum -- * > ../SHA256SUMS) && mv SHA256SUMS release/
+          cat release/SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+      - name: Create a draft GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=(--draft --verify-tag --generate-notes)
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* "${flags[@]}"
+          fi
+
+  publish-npm:
+    name: Publish to npm
+    needs: assemble
+    # Stays off until the repository variable is set, so early tags only produce a draft release.
+    if: vars.NPM_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install -g npm@^11.15.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release
+      - run: sha256sum -c SHA256SUMS
+        working-directory: release
+      - name: Publish platform packages, then arc-share
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          publish() {
+            name=$(tar -xzOf "$1" package/package.json | jq -r .name)
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already published"
+            else
+              npm publish "$1" --access public --provenance --tag "$tag"
+            fi
+          }
+          for file in ./release/arc-share-arcd-*.tgz; do publish "$file"; done
+          publish "./release/arc-share-$version.tgz"
+
+  verify-published:
+    name: Verify the Published Package
+    needs: publish-npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install from the registry and check signatures
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir check && cd check && echo '{"private":true}' > package.json
+          for attempt in $(seq 1 20); do
+            npm install --ignore-scripts "arc-share@$version" && break
+            [ "$attempt" -lt 20 ] || exit 1
+            sleep 15
+          done
+          npm audit signatures
+          ./node_modules/.bin/arc --version
+          test -x node_modules/@arc-share/arcd-linux-x64-gnu/bin/arcd
+
+  publish-release:
+    name: Publish the GitHub Release
+    needs: verify-published
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
