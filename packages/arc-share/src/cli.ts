@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCliArgs } from "./args.js";
 import { runContactsCommand } from "./commands/contacts.js";
@@ -301,7 +302,15 @@ async function dispatch(run: Invocation, probeIpc: ProbeIpc): Promise<ExitCode> 
     case "resume":
     case "cancel":
       return runControlCommand(run);
-    default:
+    default: {
+      // `arc ./photos` at a terminal opens the interface ready to share those paths.
+      const interactive = run.isTTY && !run.jsonFlag && !run.env.CI && !values["no-tui"];
+      if (interactive && positionals.every((target) => fs.existsSync(target))) {
+        return runTuiCommand(
+          run,
+          positionals.map((target) => path.resolve(target)),
+        );
+      }
       return emitUsageError(
         run.stderr,
         run.stdout,
@@ -310,17 +319,18 @@ async function dispatch(run: Invocation, probeIpc: ProbeIpc): Promise<ExitCode> 
         run.jsonFlag,
         run.useColor,
       );
+    }
   }
 }
 
-async function runTuiCommand(run: Invocation): Promise<ExitCode> {
+async function runTuiCommand(run: Invocation, sharePaths: string[] = []): Promise<ExitCode> {
   if (!run.isTTY || run.jsonFlag) {
     return run.usageError("The interface needs a terminal. Use a command, or run `arc --help`.");
   }
   return withDaemon(run, async (ctx) => {
     // Loaded here so that ordinary commands do not pay for React and Ink.
     const { runTui } = await import("./tui/run.js");
-    await runTui(ctx.client, ctx.version);
+    await runTui(ctx.client, ctx.version, sharePaths);
     return EXIT_CODES.OK;
   });
 }

@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { render } from "ink";
 import { afterEach, describe, expect, it } from "vitest";
@@ -54,7 +57,7 @@ function fakeDaemon(replies: Record<string, unknown>) {
       if (reply instanceof Error) {
         throw reply;
       }
-      return (reply ?? {}) as T;
+      return ((typeof reply === "function" ? reply(params) : reply) ?? {}) as T;
     },
     onNotification: (listener) => {
       listeners.add(listener);
@@ -120,7 +123,7 @@ afterEach(() => {
   }
 });
 
-function show(replies: Record<string, unknown>) {
+function show(replies: Record<string, unknown>, sharePaths: string[] = []) {
   const all: Record<string, unknown> = {
     "transfers.list": { transfers: [transfer] },
     "offers.list": { offers: [offer] },
@@ -133,7 +136,7 @@ function show(replies: Record<string, unknown>) {
   const daemon = fakeDaemon(all);
   const stdout = new FakeStdout();
   const stdin = fakeStdin();
-  const instance = render(<App conn={daemon.conn} version="9.9.9" />, {
+  const instance = render(<App conn={daemon.conn} version="9.9.9" sharePaths={sharePaths} />, {
     stdout: stdout as unknown as NodeJS.WriteStream,
     stdin: stdin as unknown as NodeJS.ReadStream,
     exitOnCtrlC: false,
@@ -162,19 +165,19 @@ describe("terminal interface", () => {
   it("moves between screens with number keys", async () => {
     const ui = show({});
     await until(() => ui.stdout.text.includes("Contacts (1)"));
-    await ui.press("2");
+    await ui.press("3");
     expect(ui.stdout.text).toContain("512.0 KB of 1.0 MB");
     expect(ui.stdout.text).toContain("relay");
-    await ui.press("3");
-    expect(ui.stdout.text).toContain("holiday.jpg");
     await ui.press("4");
+    expect(ui.stdout.text).toContain("holiday.jpg");
+    await ui.press("5");
     expect(ui.stdout.text).toContain("@maya-4F2A");
   });
 
   it("accepts the selected offer", async () => {
     const ui = show({});
     await until(() => ui.stdout.text.includes("Contacts (1)"));
-    await ui.press("3");
+    await ui.press("4");
     await ui.press("a");
     expect(ui.calls).toContainEqual({
       method: "offers.accept",
@@ -186,7 +189,7 @@ describe("terminal interface", () => {
   it("asks twice before cancelling a transfer", async () => {
     const ui = show({});
     await until(() => ui.stdout.text.includes("Contacts (1)"));
-    await ui.press("2");
+    await ui.press("3");
     await ui.press("x");
     expect(ui.calls.some((c) => c.method === "cancel")).toBe(false);
     expect(ui.stdout.text).toContain("Press x again");
@@ -200,7 +203,7 @@ describe("terminal interface", () => {
   it("pauses a running transfer and resumes a paused one", async () => {
     const ui = show({});
     await until(() => ui.stdout.text.includes("Contacts (1)"));
-    await ui.press("2");
+    await ui.press("3");
     await ui.press("p");
     expect(ui.calls).toContainEqual({
       method: "pause",
@@ -234,10 +237,10 @@ describe("terminal interface", () => {
       },
     });
     await until(() => ui.stdout.text.includes("Contacts (1)"));
-    await ui.press("5");
+    await ui.press("7");
     await until(() => ui.stdout.text.includes("photo.jpg"));
     expect(ui.stdout.text).toContain("1 h ago");
-    await ui.press("6");
+    await ui.press("8");
     await until(() => ui.stdout.text.includes("no global address"));
     expect(ui.stdout.text).toContain("home relay reachable");
   });
@@ -269,5 +272,117 @@ describe("terminal interface", () => {
     const ui = show({ "transfers.list": new Error("socket closed") });
     await until(() => ui.stdout.text.includes("socket closed"));
     expect(ui.stdout.text).toContain("Daemon: socket closed");
+  });
+
+  it("pairs by showing a code and comparing the words", async () => {
+    let polls = 0;
+    const ui = show({
+      "pair.start": {
+        code: "123456",
+        uri: "arc-pair://v1?x",
+        endpointId: "ef".repeat(32),
+        listenAddrs: [],
+        expiresAtUnix: Math.floor(Date.now() / 1000) + 300,
+      },
+      "pair.status": () => {
+        polls += 1;
+        return polls < 2
+          ? { status: "waiting", sasWords: [] }
+          : {
+              status: "awaiting_sas",
+              sessionId: "s1",
+              peerHandle: "@sam-1234",
+              sasWords: ["tiger", "lamp", "river", "coin"],
+            };
+      },
+      "pair.confirm": { saved: true, peerHandle: "@sam-1234" },
+    });
+    await until(() => ui.stdout.text.includes("Contacts (1)"));
+    await ui.press("6");
+    await ui.press("h");
+    expect(ui.stdout.text).toContain("123456");
+    await until(() => ui.stdout.text.includes("tiger"));
+    expect(ui.stdout.text).toContain("tiger  lamp  river  coin");
+    await ui.press("y");
+    expect(ui.calls).toContainEqual({
+      method: "pair.confirm",
+      params: { sessionId: "s1", accept: true },
+    });
+    expect(ui.stdout.text).toContain("Paired with @sam-1234");
+  });
+
+  it("joins with a typed code and a pasted device id without treating digits as shortcuts", async () => {
+    const ui = show({
+      "pair.join": {
+        sessionId: "s2",
+        peerHandle: "@kim-9999",
+        peerFingerprint: "00",
+        sasWords: ["a", "b", "c", "d"],
+        status: "awaiting_sas",
+      },
+      "pair.confirm": { saved: false },
+    });
+    await until(() => ui.stdout.text.includes("Contacts (1)"));
+    await ui.press("6");
+    await ui.press("j");
+    await ui.press("654321");
+    expect(ui.stdout.text).toContain("654321");
+    expect(ui.stdout.text).toContain("Pairing code");
+    await ui.press("\r");
+    await ui.press("ab".repeat(32));
+    await ui.press("\r");
+    expect(ui.calls).toContainEqual({
+      method: "pair.join",
+      params: { code: "654321", peerEndpointId: "ab".repeat(32) },
+    });
+    await ui.press("n");
+    expect(ui.calls).toContainEqual({
+      method: "pair.confirm",
+      params: { sessionId: "s2", accept: false },
+    });
+    expect(ui.stdout.text).toContain("No contact was saved");
+  });
+
+  it("shares marked files with a contact and a note", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "arc-tui-share-"));
+    fs.mkdirSync(path.join(dir, "album"));
+    fs.writeFileSync(path.join(dir, "a.txt"), "a");
+    fs.writeFileSync(path.join(dir, ".secret"), "s");
+    const previous = process.cwd();
+    process.chdir(dir);
+    try {
+      const ui = show({ send: { transferId: "t9", state: "complete" } });
+      await until(() => ui.stdout.text.includes("Contacts (1)"));
+      await ui.press("2");
+      await until(() => ui.stdout.text.includes("album/"));
+      expect(ui.stdout.text).not.toContain(".secret");
+      await ui.press("j");
+      await ui.press(" ");
+      expect(ui.stdout.text).toContain("1 chosen");
+      await ui.press("n");
+      await ui.press("j");
+      await ui.press("\r");
+      await ui.press("hello");
+      await ui.press("\r");
+      expect(ui.calls).toContainEqual({
+        method: "send",
+        params: { paths: [path.join(dir, "a.txt")], to: "@maya-4F2A", note: "hello" },
+      });
+      expect(ui.stdout.text).toContain("Sent to Maya");
+    } finally {
+      process.chdir(previous);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("starts on the destination when paths come from the command line, and shows the ticket", async () => {
+    const ui = show({ send: { transferId: "t10", ticket: "arc1_abcdef", state: "ready" } }, [
+      "/data/photos",
+    ]);
+    await until(() => ui.stdout.text.includes("Send 1 item(s) to"));
+    await ui.press("\r");
+    await ui.press("\r");
+    expect(ui.calls).toContainEqual({ method: "send", params: { paths: ["/data/photos"] } });
+    expect(ui.stdout.text).toContain("arc1_abcdef");
   });
 });

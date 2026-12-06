@@ -7,6 +7,8 @@ import { DoctorScreen } from "./screens/doctor.js";
 import { HistoryScreen } from "./screens/history.js";
 import { HomeScreen } from "./screens/home.js";
 import { OffersScreen } from "./screens/offers.js";
+import { PairScreen } from "./screens/pair.js";
+import { ShareScreen } from "./screens/share.js";
 import { TransfersScreen } from "./screens/transfers.js";
 import type { ScreenProps } from "./types.js";
 
@@ -19,49 +21,68 @@ interface ScreenDef {
 
 const SCREENS: readonly ScreenDef[] = [
   { key: "1", title: "Home", hint: "", Component: HomeScreen },
-  { key: "2", title: "Transfers", hint: "p pause/resume · x cancel", Component: TransfersScreen },
-  { key: "3", title: "Offers", hint: "a accept · d decline", Component: OffersScreen },
-  { key: "4", title: "Contacts", hint: "", Component: ContactsScreen },
-  { key: "5", title: "History", hint: "r reload", Component: HistoryScreen },
-  { key: "6", title: "Doctor", hint: "r run again", Component: DoctorScreen },
+  { key: "2", title: "Share", hint: "", Component: ShareScreen },
+  { key: "3", title: "Transfers", hint: "p pause/resume · x cancel", Component: TransfersScreen },
+  { key: "4", title: "Offers", hint: "a accept · d decline", Component: OffersScreen },
+  { key: "5", title: "Contacts", hint: "", Component: ContactsScreen },
+  { key: "6", title: "Pair", hint: "", Component: PairScreen },
+  { key: "7", title: "History", hint: "r reload", Component: HistoryScreen },
+  { key: "8", title: "Doctor", hint: "r run again", Component: DoctorScreen },
 ];
 
-export function App(props: { conn: IpcConnectionLike; version: string }) {
+const SHARE = SCREENS.findIndex((screen) => screen.title === "Share");
+
+export function App(props: { conn: IpcConnectionLike; version: string; sharePaths?: string[] }) {
   const { exit } = useApp();
   const { snapshot, refresh } = useDaemon(props.conn);
-  const [index, setIndex] = useState(0);
+  const sharePaths = props.sharePaths ?? [];
+  const [index, setIndex] = useState(sharePaths.length > 0 ? SHARE : 0);
   const [message, setMessage] = useState("");
+  const [capturing, setCapturing] = useState(false);
   const say = useCallback((text: string) => setMessage(text), []);
+  const setCapture = useCallback((on: boolean) => setCapturing(on), []);
 
+  const go = (next: number) => {
+    setIndex(next);
+    setMessage("");
+  };
+
+  // Ctrl+C always leaves, even while a text field has the keyboard.
   useInput((input, key) => {
-    if (input === "q" || (key.ctrl && input === "c")) {
+    if (key.ctrl && input === "c") {
       exit();
-      return;
-    }
-    const direct = SCREENS.findIndex((screen) => screen.key === input);
-    if (direct >= 0) {
-      setIndex(direct);
-      setMessage("");
-    } else if (key.rightArrow || key.tab) {
-      setIndex((current) => (current + 1) % SCREENS.length);
-      setMessage("");
-    } else if (key.leftArrow) {
-      setIndex((current) => (current + SCREENS.length - 1) % SCREENS.length);
-      setMessage("");
     }
   });
+  useInput(
+    (input, key) => {
+      if (input === "q") {
+        exit();
+        return;
+      }
+      const direct = SCREENS.findIndex((screen) => screen.key === input);
+      if (direct >= 0) {
+        go(direct);
+      } else if (key.tab) {
+        go((index + (key.shift ? SCREENS.length - 1 : 1)) % SCREENS.length);
+      }
+    },
+    { isActive: !capturing },
+  );
 
   const running = snapshot.transfers.filter(
     (t) => !["complete", "failed", "cancelled"].includes(t.state),
   ).length;
   const current = SCREENS[index];
-  const hint = [current?.hint, "←/→ screens · q quit"].filter(Boolean).join(" · ");
+  const hint = [current?.hint, capturing ? "Esc back" : "Tab screens · q quit"]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <Box flexDirection="column" paddingX={1}>
-      <Box marginBottom={1}>
-        <Text bold>arc </Text>
-        <Text dimColor>{props.version} </Text>
+      <Text>
+        <Text bold>arc</Text> <Text dimColor>{props.version}</Text>
+      </Text>
+      <Box marginBottom={1} flexWrap="wrap">
         {SCREENS.map((screen, i) => {
           const badge =
             screen.title === "Offers" && snapshot.offers.length > 0
@@ -90,6 +111,8 @@ export function App(props: { conn: IpcConnectionLike; version: string }) {
             active
             say={say}
             refresh={refresh}
+            setCapture={setCapture}
+            sharePaths={sharePaths}
           />
         ) : null,
       )}

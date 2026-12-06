@@ -10,4 +10,8 @@ export interface ScreenProps {
   /** Shows a one-line result at the bottom. */
   say: (message: string) => void;
   refresh: () => void;
+  /** While a screen is reading text, the app stops treating keys as shortcuts. */
+  setCapture: (on: boolean) => void;
+  /** Paths from `arc <path>`; the Share screen starts from them. */
+  sharePaths: string[];
 }

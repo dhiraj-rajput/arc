@@ -6,9 +6,10 @@ import { App } from "./app.js";
 export async function runTui(
   conn: IpcConnectionLike,
   version: string,
+  sharePaths: string[] = [],
   io: { stdout?: NodeJS.WriteStream; stdin?: NodeJS.ReadStream } = {},
 ): Promise<void> {
-  const instance = render(<App conn={conn} version={version} />, {
+  const instance = render(<App conn={conn} version={version} sharePaths={sharePaths} />, {
     stdout: io.stdout ?? process.stdout,
     stdin: io.stdin ?? process.stdin,
     exitOnCtrlC: false,
