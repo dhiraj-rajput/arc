@@ -1,0 +1,4 @@
+# Settings for `cargo run` and `cargo test` only; installed binaries never read this file.
+[env]
+# Lets development daemons start on machines without an OS keyring (CI, containers).
+ARC_INSECURE_DEV_KEY = "1"

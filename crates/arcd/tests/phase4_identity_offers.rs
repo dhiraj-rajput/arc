@@ -15,8 +15,9 @@ use arc_ipc::{
     ContactsListResult, DaemonServiceParams, DaemonServiceResult, EventsReplayParams,
     EventsReplayResult, GetResult, Handshake, HandshakeParams, HistoryResult, IPC_PROTOCOL_VERSION,
     JSONRPC_VERSION, JsonRpcRequest, LocalIpcStream, MAX_IPC_LINE_BYTES, OfferRespondParams,
-    OffersListResult, PairJoinParams, PairJoinResult, PairStartResult, SendParams, SendResult,
-    SendState, WhoamiResult, read_bounded_line, write_json_line,
+    OffersListResult, PairConfirmParams, PairConfirmResult, PairJoinParams, PairJoinResult,
+    PairStartResult, PairStatusResult, SendParams, SendResult, SendState, WhoamiResult,
+    read_bounded_line, write_json_line,
 };
 use arc_safety::has_quarantine_marker;
 use arc_transport_iroh::{MdnsMode, NetworkMode};
@@ -177,6 +178,27 @@ async fn verify_cpace_pairing(
     assert_eq!(good_join.sas_words.len(), 4);
 
     tokio::time::sleep(Duration::from_millis(200)).await;
+    // The host saves nothing until its user has compared the security words too.
+    let (status, _): (PairStatusResult, _) = rpc_ok(a_w, a_r, 40, "pair.status", None).await;
+    assert_eq!(status.status, "awaiting_sas");
+    assert_eq!(status.sas_words, good_join.sas_words);
+    let (unconfirmed, _): (ContactsListResult, _) =
+        rpc_ok(a_w, a_r, 41, "contacts.list", None).await;
+    assert_eq!(unconfirmed.contacts.len(), 0);
+    let confirm = PairConfirmParams {
+        session_id: status.session_id.unwrap(),
+        accept: true,
+    };
+    let (confirmed, _): (PairConfirmResult, _) = rpc_ok(
+        a_w,
+        a_r,
+        42,
+        "pair.confirm",
+        Some(serde_json::to_value(confirm).unwrap()),
+    )
+    .await;
+    assert!(confirmed.saved);
+
     let (a_contacts, _): (ContactsListResult, _) = rpc_ok(a_w, a_r, 4, "contacts.list", None).await;
     let (b_contacts, _): (ContactsListResult, _) = rpc_ok(b_w, b_r, 5, "contacts.list", None).await;
     assert_eq!(a_contacts.contacts.len(), 1);

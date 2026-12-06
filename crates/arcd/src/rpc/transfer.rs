@@ -294,7 +294,7 @@ pub(super) async fn handle_get(
 }
 
 pub(super) async fn handle_recv(
-    ctx: &DaemonContext,
+    ctx: &Arc<DaemonContext>,
     id: JsonRpcId,
     params: serde_json::Value,
 ) -> serde_json::Value {
@@ -322,7 +322,12 @@ pub(super) async fn handle_recv(
     );
 
     if parsed.auto.unwrap_or(false) {
-        let pending = ctx.engine.pending_offers();
+        // Unknown senders stay pending until the user accepts them by hand.
+        let pending = ctx
+            .engine
+            .pending_offers()
+            .into_iter()
+            .filter(|offer| ctx.identity.is_trusted_contact(&offer.peer));
         for offer in pending {
             let _guard = ctx.enter_transfer();
             let transfer_id = encode_hex(&offer.summary.offer_id);
@@ -333,13 +338,16 @@ pub(super) async fn handle_recv(
                 None,
                 offer.summary.file_count.max(1),
             );
-            if ctx
-                .engine
-                .accept_offer(offer.summary.offer_id, None, &out_dir)
-                .await
-                .is_ok()
+            if let Err(err) = accept_offer_and_quarantine(
+                ctx,
+                offer.summary.offer_id,
+                out_dir.clone(),
+                None,
+                None,
+            )
+            .await
             {
-                ctx.record_completed_transfer();
+                warn!(error = %err, %transfer_id, "recv --auto failed to accept offer");
             }
         }
     }

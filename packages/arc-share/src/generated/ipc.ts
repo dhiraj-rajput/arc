@@ -597,7 +597,11 @@ export type PairStartParams = {
 /**
  * Optional display name override for this pairing session.
  */
-displayName?: string, };
+displayName?: string, 
+/**
+ * Save the contact as soon as the other side confirms, without comparing the words here.
+ */
+autoConfirmSas?: boolean, };
 
 /**
  * Result returned by `"pair.start"`.
@@ -623,6 +627,31 @@ listenAddrs: Array<string>,
  * Code expiration timestamp (Unix seconds).
  */
 expiresAtUnix: number, };
+
+/**
+ * Result returned by `"pair.status"`: progress of the code issued by `"pair.start"`.
+ */
+export type PairStatusResult = { 
+/**
+ * `"idle"`, `"waiting"`, `"awaiting_peer"`, `"awaiting_sas"` or `"paired"`.
+ */
+status: string, 
+/**
+ * Session to pass to `"pair.confirm"`.
+ */
+sessionId?: string, 
+/**
+ * Handle of the joining peer.
+ */
+peerHandle?: string, 
+/**
+ * Identity fingerprint of the joining peer.
+ */
+peerFingerprint?: string, 
+/**
+ * Security words that must match the joining device.
+ */
+sasWords: Array<string>, };
 
 /**
  * Parameters for the `"recv"` RPC method.

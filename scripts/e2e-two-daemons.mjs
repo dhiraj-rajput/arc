@@ -39,6 +39,7 @@ function makeUser(name) {
     ARC_DATA_DIR: path.join(home, "data"),
     ARC_DEVICE_NAME: name,
     ARC_NO_UPDATE_NOTIFIER: "1",
+    ARC_INSECURE_DEV_KEY: "1",
   };
   return { name, home, work, env };
 }
@@ -212,7 +213,12 @@ check("pairing over the network", async () => {
   if (addr) {
     args.push("--peer-addr", addr);
   }
-  await ok(bob, args);
+  const joined = await ok(bob, args);
+  const status = await ok(alice, ["pair", "status"]);
+  assert(status.status === "awaiting_sas", `host status ${status.status}`);
+  assert(status.sasWords.join(" ") === joined.sasWords.join(" "), "security words differ");
+  assert((await ok(alice, ["contacts", "ls"])).contacts.length === 0, "saved before confirming");
+  await ok(alice, ["pair", "confirm", status.sessionId]);
   const contacts = await ok(alice, ["contacts", "ls"]);
   bobContact = contacts.contacts?.[0]?.handle;
   assert(bobContact, "alice has no contact for bob");

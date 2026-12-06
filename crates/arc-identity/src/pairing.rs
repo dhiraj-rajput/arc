@@ -204,6 +204,9 @@ impl PairingCode {
     }
 }
 
+/// How long an unconfirmed pairing session blocks other attempts.
+pub const PAIRING_SESSION_TIMEOUT_SECS: u64 = 120;
+
 /// Output produced by [`PairingResponder::accept_init`] awaiting final confirmation.
 #[derive(Debug, Clone)]
 pub struct ResponderStepResult {
@@ -228,6 +231,7 @@ pub struct PairingResponder {
 }
 
 struct PendingResponderConfirm {
+    started_at_unix: u64,
     session_id: [u8; 16],
     initiator_confirm_mac: [u8; 32],
     peer_record: DeviceRecord,
@@ -286,9 +290,24 @@ impl PairingResponder {
         now_unix: u64,
     ) -> Result<ResponderStepResult, IdentityError> {
         self.ensure_available(now_unix)?;
-        if self.active_session.is_some() {
-            return Err(IdentityError::PairingBusy);
+        if let Some(active) = &self.active_session {
+            if now_unix
+                < active
+                    .started_at_unix
+                    .saturating_add(PAIRING_SESSION_TIMEOUT_SECS)
+            {
+                return Err(IdentityError::PairingBusy);
+            }
+            self.active_session = None;
         }
+        if self.attempts >= MAX_PAIRING_ATTEMPTS {
+            self.burned = true;
+            return Err(IdentityError::PairingBurned {
+                attempts: self.attempts,
+            });
+        }
+        // Every `PairInit` is one guess at the code, whether or not the peer ever confirms.
+        self.attempts = self.attempts.saturating_add(1);
 
         let peer_record = DeviceRecord::from_verified_bytes(peer_record_bytes)?;
         let local_bytes = self.local_record.to_bytes()?;
@@ -318,6 +337,7 @@ impl PairingResponder {
         let sas_words = derive_sas_words(&key, &session_id);
 
         self.active_session = Some(PendingResponderConfirm {
+            started_at_unix: now_unix,
             session_id,
             initiator_confirm_mac: expected_init_mac,
             peer_record: peer_record.clone(),
@@ -331,6 +351,18 @@ impl PairingResponder {
             peer_record,
             sas_words,
         })
+    }
+
+    /// Drops the session `session_id` after the initiator gave up on it, so another attempt
+    /// can start. The attempt stays counted.
+    pub fn abandon(&mut self, session_id: [u8; 16]) {
+        if self
+            .active_session
+            .as_ref()
+            .is_some_and(|active| active.session_id == session_id)
+        {
+            self.active_session = None;
+        }
     }
 
     /// Verifies the initiator's confirmation MAC and optional SAS acceptance (`G01`–`G05`, `G15`).
@@ -352,7 +384,6 @@ impl PairingResponder {
         }
 
         if !bool::from(initiator_confirm_mac.ct_eq(&active.initiator_confirm_mac)) {
-            self.attempts = self.attempts.saturating_add(1);
             if self.attempts >= MAX_PAIRING_ATTEMPTS {
                 self.burned = true;
                 return Err(IdentityError::PairingBurned {

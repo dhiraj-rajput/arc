@@ -483,3 +483,38 @@ fn trust_mode_labels_unknown_targets_and_serialization_edges() -> TestResult {
     assert_eq!(arc_identity::sanitize_handle_name(""), "arc-user");
     Ok(())
 }
+
+#[test]
+fn abandoned_pairing_attempts_are_counted_and_free_the_code() -> TestResult {
+    let now = 1_700_000_000;
+    let (_alice_id, _alice_dev, alice_rec) = make_actor("Alice", "laptop", now)?;
+    let (_bob_id, _bob_dev, bob_rec) = make_actor("Bob", "desktop", now)?;
+    let mut responder = PairingResponder::new(PairingCode::from_raw("482910", now), bob_rec)?;
+
+    let first = PairingInitiator::start("000000", &alice_rec)?;
+    responder.accept_init(
+        first.session_id,
+        &first.cpace_msg,
+        &first.local_record_bytes,
+        now,
+    )?;
+    responder.abandon(first.session_id);
+    assert_eq!(responder.remaining_attempts(), MAX_PAIRING_ATTEMPTS - 1);
+
+    let silent = PairingInitiator::start("000000", &alice_rec)?;
+    responder.accept_init(
+        silent.session_id,
+        &silent.cpace_msg,
+        &silent.local_record_bytes,
+        now,
+    )?;
+    let later = PairingInitiator::start("482910", &alice_rec)?;
+    responder.accept_init(
+        later.session_id,
+        &later.cpace_msg,
+        &later.local_record_bytes,
+        now + arc_identity::PAIRING_SESSION_TIMEOUT_SECS,
+    )?;
+    assert_eq!(responder.remaining_attempts(), MAX_PAIRING_ATTEMPTS - 3);
+    Ok(())
+}

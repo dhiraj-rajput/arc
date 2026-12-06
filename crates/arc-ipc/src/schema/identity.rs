@@ -36,6 +36,33 @@ pub struct PairStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display_name: Option<String>,
+    /// Save the contact as soon as the other side confirms, without comparing the words here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auto_confirm_sas: Option<bool>,
+}
+
+/// Result returned by `"pair.status"`: progress of the code issued by `"pair.start"`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ipc.ts")]
+pub struct PairStatusResult {
+    /// `"idle"`, `"waiting"`, `"awaiting_peer"`, `"awaiting_sas"` or `"paired"`.
+    pub status: String,
+    /// Session to pass to `"pair.confirm"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    /// Handle of the joining peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub peer_handle: Option<String>,
+    /// Identity fingerprint of the joining peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub peer_fingerprint: Option<String>,
+    /// Security words that must match the joining device.
+    pub sas_words: Vec<String>,
 }
 
 /// Result returned by `"pair.start"`.

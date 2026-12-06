@@ -22,6 +22,10 @@ pub(super) fn handle_whoami(ctx: &DaemonContext, id: JsonRpcId) -> serde_json::V
     )
 }
 
+pub(super) fn handle_pair_status(ctx: &DaemonContext, id: JsonRpcId) -> serde_json::Value {
+    ok_response(id, ctx.identity.pairing_status())
+}
+
 pub(super) fn handle_pair_start(
     ctx: &DaemonContext,
     id: JsonRpcId,
@@ -51,6 +55,7 @@ pub(super) fn handle_pair_start(
     let now = SystemClock.now_unix();
     match ctx.identity.start_pairing(
         parsed.display_name.as_deref(),
+        parsed.auto_confirm_sas == Some(true),
         &ctx.transport.endpoint_id_hex(),
         addrs,
         now,

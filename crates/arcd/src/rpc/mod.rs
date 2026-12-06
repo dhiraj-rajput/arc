@@ -47,7 +47,7 @@ use errors::rpc_code;
 use social::{
     handle_contacts_list, handle_contacts_revoke, handle_contacts_trust, handle_offers_accept,
     handle_offers_decline, handle_offers_list, handle_pair_confirm, handle_pair_join,
-    handle_pair_start, handle_whoami,
+    handle_pair_start, handle_pair_status, handle_whoami,
 };
 pub use transfer::accept_offer_and_quarantine;
 use transfer::{
@@ -301,6 +301,7 @@ async fn dispatch_request(
         "resume" => handle_resume(ctx, id, params),
         "identity.whoami" => handle_whoami(ctx, id),
         "pair.start" => handle_pair_start(ctx, id, params),
+        "pair.status" => handle_pair_status(ctx, id),
         "pair.join" => handle_pair_join(ctx, id, params).await,
         "pair.confirm" => handle_pair_confirm(ctx, id, params).await,
         "contacts.list" => handle_contacts_list(ctx, id),

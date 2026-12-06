@@ -7,7 +7,7 @@ export function formatHelpText(): string {
     "  arc get <ticket> [--out <dir>] [--lan-only | --force-relay] [--relay-url <url>] [--json] [--no-color]",
     "  arc recv [--out <dir>] [--auto] [--json] [--no-color]",
     "  arc whoami [--json] [--no-color]",
-    "  arc pair [<code> | confirm <session-id>] [--peer <endpoint-id>] [--peer-addr <addr>] [-y|--yes] [--reject] [--json]",
+    "  arc pair [<code> | status | confirm <session-id>] [--peer <endpoint-id>] [--peer-addr <addr>] [-y|--yes] [--reject] [--json]",
     "  arc contacts [ls | trust <peer> [--ask | --auto-accept] [--max-bytes <size>] [--out <dir>] [--fully-trusted] | block <peer> | rm <peer> | revoke-device <peer> --device <id>] [--json]",
     "  arc offers [ls | accept <offer-id> [--out <dir>] | decline <offer-id> [--reason <text>]] [--json]",
     "  arc verify <path> [--json] [--no-color]",

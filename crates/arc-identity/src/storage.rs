@@ -349,6 +349,9 @@ impl KeyStorage for OpenedKeyStore {
     }
 }
 
+/// Marks a data directory whose keys live in the OS keyring.
+const KEYRING_MARKER_FILENAME: &str = "identity.keyring";
+
 /// Resolves key storage according to ADR 0007 (OS keyring first, `age` keyfile fallback,
 /// fail fast when locked/headless without passphrase `G11`–`G12`).
 pub fn open_key_storage(
@@ -374,8 +377,21 @@ pub fn open_key_storage(
             .take(16)
             .collect::<String>();
         let keyring = OsKeyringStore::new(ns);
-        if keyring.probe_available().is_ok() {
-            return Ok(OpenedKeyStore::Keyring(keyring));
+        let marker = data_dir.join(KEYRING_MARKER_FILENAME);
+        match keyring.probe_available() {
+            Ok(()) => {
+                fs::create_dir_all(data_dir)?;
+                fs::write(&marker, b"identity keys are stored in the OS keyring\n")?;
+                return Ok(OpenedKeyStore::Keyring(keyring));
+            }
+            // Falling back here would silently replace this device's identity.
+            Err(err) if marker.exists() => {
+                return Err(IdentityError::Keyring(format!(
+                    "this identity is stored in the OS keyring, which is unavailable ({err}); \
+                     unlock it and retry"
+                )));
+            }
+            Err(_) => {}
         }
     }
 

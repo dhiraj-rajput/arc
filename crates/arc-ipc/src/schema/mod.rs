@@ -99,6 +99,7 @@ fn export_all_types(cfg: &Config) -> Result<(), IpcError> {
     export_one!(WhoamiResult);
     export_one!(PairStartParams);
     export_one!(PairStartResult);
+    export_one!(PairStatusResult);
     export_one!(PairJoinParams);
     export_one!(PairJoinResult);
     export_one!(PairConfirmParams);

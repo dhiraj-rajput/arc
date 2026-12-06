@@ -21,7 +21,7 @@ use arc_identity::{
 use arc_ipc::{
     ContactRevokeParams, ContactRevokeResult, ContactSummary, ContactTrustParams,
     ContactsListResult, OfferItem, PairConfirmParams, PairConfirmResult, PairJoinParams,
-    PairJoinResult, PairStartResult, WhoamiResult,
+    PairJoinResult, PairStartResult, PairStatusResult, WhoamiResult,
 };
 use arc_proto::{OfferSummary, WireMessage};
 use arc_safety::sanitize_display;
@@ -37,6 +37,17 @@ struct PendingInitiatorConfirm {
     verification: arc_identity::InitiatorVerification,
 }
 
+/// A peer that used our pairing code, until the local user has compared the security words.
+struct HostPairing {
+    session_id: [u8; 16],
+    peer_handle: String,
+    peer_fingerprint: String,
+    sas_words: Vec<String>,
+    /// Set once the peer has proved it knows the code and confirmed the words.
+    verified: Option<DeviceRecord>,
+    saved: bool,
+}
+
 struct IdentityInner {
     identity: IdentityKeypair,
     device: DeviceKeypair,
@@ -48,6 +59,8 @@ struct IdentityInner {
     unknown_limiter: UnknownRateLimiter,
     outbox: OutboxQueue,
     responder: Option<PairingResponder>,
+    host_pairing: Option<HostPairing>,
+    host_auto_confirm: bool,
     pending_initiators: HashMap<[u8; 16], PendingInitiatorConfirm>,
     waiters: HashMap<[u8; 16], oneshot::Sender<WireMessage>>,
 }
@@ -71,8 +84,8 @@ impl DaemonIdentityManager {
         let passphrase = std::env::var("ARC_KEY_PASSPHRASE")
             .ok()
             .filter(|s| !s.is_empty());
-        let strict_keyring = std::env::var("ARC_STRICT_KEYRING").as_deref() == Ok("1");
-        let keystore = open_key_storage(data_dir, passphrase.as_deref(), true, !strict_keyring)
+        let insecure_dev_key = std::env::var("ARC_INSECURE_DEV_KEY").as_deref() == Ok("1");
+        let keystore = open_key_storage(data_dir, passphrase.as_deref(), true, insecure_dev_key)
             .context("failed to unlock Arc identity key storage")?;
 
         let now_unix = SystemClock.now_unix();
@@ -153,6 +166,8 @@ impl DaemonIdentityManager {
                 unknown_limiter: UnknownRateLimiter::default(),
                 outbox,
                 responder: None,
+                host_pairing: None,
+                host_auto_confirm: false,
                 pending_initiators: HashMap::new(),
                 waiters: HashMap::new(),
             })),
@@ -188,6 +203,7 @@ impl DaemonIdentityManager {
     pub fn start_pairing(
         &self,
         display_override: Option<&str>,
+        auto_confirm_sas: bool,
         endpoint_id_hex: &str,
         listen_addrs: Vec<String>,
         now_unix: u64,
@@ -211,6 +227,8 @@ impl DaemonIdentityManager {
         let uri = render_pairing_uri(&code_str, endpoint_id_hex, &record.display_name);
         let responder = PairingResponder::new(code, record)?;
         guard.responder = Some(responder);
+        guard.host_pairing = None;
+        guard.host_auto_confirm = auto_confirm_sas;
 
         Ok(PairStartResult {
             code: code_str,
@@ -236,39 +254,8 @@ impl DaemonIdentityManager {
                 cpace_msg,
                 device_record,
             } => {
-                let response = {
-                    let mut guard = self.lock();
-                    match guard.responder.as_mut() {
-                        Some(resp) => {
-                            match resp.accept_init(*session_id, cpace_msg, device_record, now_unix)
-                            {
-                                Ok(step) => {
-                                    let local_bytes = match resp.local_record().to_bytes() {
-                                        Ok(b) => b,
-                                        Err(err) => {
-                                            warn!(error = %err, "failed encoding local device record");
-                                            return true;
-                                        }
-                                    };
-                                    WireMessage::PairResponse {
-                                        session_id: *session_id,
-                                        cpace_msg: step.responder_cpace_msg,
-                                        device_record: local_bytes,
-                                        confirm_mac: step.responder_confirm_mac,
-                                    }
-                                }
-                                Err(err) => WireMessage::PairReject {
-                                    session_id: *session_id,
-                                    reason: sanitize_display(&err.to_string(), 160),
-                                },
-                            }
-                        }
-                        None => WireMessage::PairReject {
-                            session_id: *session_id,
-                            reason: "peer is not currently accepting pairing requests".to_owned(),
-                        },
-                    }
-                };
+                let response =
+                    self.answer_pair_init(*session_id, cpace_msg, device_record, now_unix);
                 if let Err(err) = transport.send_wire_direct(from, response).await {
                     debug!(error = %err, "failed sending PairResponse/PairReject");
                 }
@@ -279,29 +266,19 @@ impl DaemonIdentityManager {
                 confirm_mac,
                 sas_accepted,
             } => {
-                let mut guard = self.lock();
-                if let Some(resp) = guard.responder.as_mut() {
-                    match resp.finish_confirm(*session_id, *confirm_mac, *sas_accepted, now_unix) {
-                        Ok(peer_record) => {
-                            if let Err(err) =
-                                save_merged_contact(&mut guard.trust, store, peer_record, now_unix)
-                            {
-                                warn!(error = %err, "failed persisting paired contact");
-                            } else {
-                                guard.responder = None;
-                            }
-                        }
-                        Err(err) => {
-                            debug!(error = %err, "responder pairing confirm failed");
-                        }
-                    }
-                }
+                self.apply_pair_confirm(store, *session_id, *confirm_mac, *sas_accepted, now_unix);
                 true
             }
             WireMessage::PairResponse { session_id, .. }
             | WireMessage::PairReject { session_id, .. } => {
                 let waiter = {
                     let mut guard = self.lock();
+                    // A reject from the joining side means it could not verify our answer.
+                    if matches!(msg, WireMessage::PairReject { .. })
+                        && let Some(responder) = guard.responder.as_mut()
+                    {
+                        responder.abandon(*session_id);
+                    }
                     guard.waiters.remove(session_id)
                 };
                 if let Some(tx) = waiter {
@@ -314,6 +291,151 @@ impl DaemonIdentityManager {
             | WireMessage::OfferReply { .. }
             | WireMessage::Cancel { .. } => false,
         }
+    }
+
+    fn answer_pair_init(
+        &self,
+        session_id: [u8; 16],
+        cpace_msg: &[u8],
+        device_record: &[u8],
+        now_unix: u64,
+    ) -> WireMessage {
+        let reject = |reason: String| WireMessage::PairReject { session_id, reason };
+        let mut guard = self.lock();
+        let Some(responder) = guard.responder.as_mut() else {
+            return reject("peer is not currently accepting pairing requests".to_owned());
+        };
+        let step = match responder.accept_init(session_id, cpace_msg, device_record, now_unix) {
+            Ok(step) => step,
+            Err(err) => return reject(sanitize_display(&err.to_string(), 160)),
+        };
+        let local_record = match responder.local_record().to_bytes() {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                warn!(error = %err, "failed encoding local device record");
+                return reject("peer could not encode its device record".to_owned());
+            }
+        };
+        guard.host_pairing = Some(HostPairing {
+            session_id,
+            peer_handle: step.peer_record.handle(),
+            peer_fingerprint: fingerprint_hex(&step.peer_record.identity_pub),
+            sas_words: step.sas_words.to_vec(),
+            verified: None,
+            saved: false,
+        });
+        WireMessage::PairResponse {
+            session_id,
+            cpace_msg: step.responder_cpace_msg,
+            device_record: local_record,
+            confirm_mac: step.responder_confirm_mac,
+        }
+    }
+
+    fn apply_pair_confirm(
+        &self,
+        store: &ArcStore,
+        session_id: [u8; 16],
+        confirm_mac: [u8; 32],
+        sas_accepted: bool,
+        now_unix: u64,
+    ) {
+        let mut guard = self.lock();
+        let Some(responder) = guard.responder.as_mut() else {
+            return;
+        };
+        let peer_record =
+            match responder.finish_confirm(session_id, confirm_mac, sas_accepted, now_unix) {
+                Ok(record) => record,
+                Err(err) => {
+                    debug!(error = %err, "responder pairing confirm failed");
+                    guard.host_pairing = None;
+                    return;
+                }
+            };
+        guard.responder = None;
+        let auto_confirm = guard.host_auto_confirm;
+        if auto_confirm
+            && let Err(err) =
+                save_merged_contact(&mut guard.trust, store, peer_record.clone(), now_unix)
+        {
+            warn!(error = %err, "failed persisting paired contact");
+            return;
+        }
+        if let Some(host) = guard.host_pairing.as_mut() {
+            host.saved = auto_confirm;
+            host.verified = Some(peer_record);
+        }
+    }
+
+    /// Reports what is happening with the pairing code this daemon issued (`pair.status`).
+    #[must_use]
+    pub fn pairing_status(&self) -> PairStatusResult {
+        let guard = self.lock();
+        let Some(host) = &guard.host_pairing else {
+            let status = if guard.responder.is_some() {
+                "waiting"
+            } else {
+                "idle"
+            };
+            return PairStatusResult {
+                status: status.to_owned(),
+                ..PairStatusResult::default()
+            };
+        };
+        let status = if host.saved {
+            "paired"
+        } else if host.verified.is_some() {
+            "awaiting_sas"
+        } else {
+            "awaiting_peer"
+        };
+        PairStatusResult {
+            status: status.to_owned(),
+            session_id: Some(encode_hex(&host.session_id)),
+            peer_handle: Some(host.peer_handle.clone()),
+            peer_fingerprint: Some(host.peer_fingerprint.clone()),
+            sas_words: host.sas_words.clone(),
+        }
+    }
+
+    /// Applies the local user's verdict on a pairing this daemon hosted.
+    fn confirm_host_pairing(
+        &self,
+        store: &ArcStore,
+        session_id: [u8; 16],
+        accept: bool,
+        now_unix: u64,
+    ) -> Option<anyhow::Result<PairConfirmResult>> {
+        let mut guard = self.lock();
+        let host = guard
+            .host_pairing
+            .as_ref()
+            .filter(|h| h.session_id == session_id && !h.saved)?;
+        if !accept {
+            guard.host_pairing = None;
+            guard.responder = None;
+            return Some(Ok(PairConfirmResult {
+                saved: false,
+                peer_handle: None,
+            }));
+        }
+        let Some(record) = host.verified.clone() else {
+            return Some(Err(anyhow!(
+                "the other device has not confirmed the security words yet"
+            )));
+        };
+        let peer_handle = record.handle();
+        if let Err(err) = save_merged_contact(&mut guard.trust, store, record, now_unix) {
+            return Some(Err(err));
+        }
+        if let Some(host) = guard.host_pairing.as_mut() {
+            host.saved = true;
+        }
+        Some(Ok(PairConfirmResult {
+            saved: true,
+            peer_handle: Some(peer_handle),
+        }))
     }
 
     /// Initiates a real over-QUIC `CPace` pairing exchange with `params.peer_endpoint_id` (`pair.join`).
@@ -374,7 +496,17 @@ impl DaemonIdentityManager {
                 device_record,
                 confirm_mac,
                 ..
-            } => initiator.process_response(&cpace_msg, &device_record, confirm_mac)?,
+            } => match initiator.process_response(&cpace_msg, &device_record, confirm_mac) {
+                Ok(verification) => verification,
+                Err(err) => {
+                    let notice = WireMessage::PairReject {
+                        session_id,
+                        reason: "pairing code did not match".to_owned(),
+                    };
+                    let _ = transport.send_wire_direct(peer_ep, notice).await;
+                    return Err(err.into());
+                }
+            },
             WireMessage::PairReject { reason, .. } => {
                 bail!("peer rejected pairing: {reason}");
             }
@@ -430,6 +562,10 @@ impl DaemonIdentityManager {
         now_unix: u64,
     ) -> anyhow::Result<PairConfirmResult> {
         let session_id = parse_hex_16(&params.session_id)?;
+        if let Some(hosted) = self.confirm_host_pairing(store, session_id, params.accept, now_unix)
+        {
+            return hosted;
+        }
         let pending = {
             let mut guard = self.lock();
             guard
@@ -487,6 +623,20 @@ impl DaemonIdentityManager {
             })
             .collect();
         ContactsListResult { contacts }
+    }
+
+    /// Returns `true` if `endpoint` is a device of a paired contact that is not blocked or revoked.
+    #[must_use]
+    pub fn is_trusted_contact(&self, endpoint: &EndpointId) -> bool {
+        let guard = self.lock();
+        guard.trust.contacts().any(|c| {
+            !matches!(c.trust, TrustMode::Block)
+                && c.devices.iter().any(|d| d.device_pub == *endpoint)
+                && !guard
+                    .trust
+                    .revocations()
+                    .is_device_or_owner_revoked(&c.identity_pub, endpoint)
+        })
     }
 
     /// Resolves `send --to <target>` either as a paired contact (`@handle` / fingerprint) or raw 64-hex `EndpointId`.

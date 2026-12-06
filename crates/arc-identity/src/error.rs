@@ -67,7 +67,7 @@ pub enum IdentityError {
 
     /// Headless start lacked an unlocked keyring and an explicit passphrase (`G12`).
     #[error(
-        "OS keyring unavailable and no passphrase provided; set ARC_KEY_PASSPHRASE or run interactively"
+        "OS keyring unavailable and no passphrase provided; set ARC_KEY_PASSPHRASE (or ARC_INSECURE_DEV_KEY=1 for throwaway test setups)"
     )]
     PassphraseRequired,
 

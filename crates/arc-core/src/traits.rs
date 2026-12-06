@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use arc_proto::{OfferSummary, Ticket, WireMessage};
-use arc_safety::{ScannedFile, is_dir_read_only, scan_sender_path};
+use arc_safety::{ScanOptions, ScannedFile, is_dir_read_only, scan_sender_path_with_opts};
 use arc_storage::HistoryFile;
 
 use crate::error::CoreError;
@@ -164,13 +164,18 @@ pub trait Fs: Send + Sync {
     fn exists(&self, path: &Path) -> bool;
 }
 
-/// Real OS filesystem adapter delegating scanning to `arc_safety::scan_sender_path`.
+/// Real OS filesystem adapter. Scanning applies `.arcignore` and refuses `/` and `$HOME`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RealFs;
 
 impl Fs for RealFs {
     fn scan_path(&self, path: &Path) -> Result<Vec<ScannedFile>, CoreError> {
-        Ok(scan_sender_path(path)?)
+        let options = ScanOptions {
+            // A file that cannot be read fails the send instead of silently going missing.
+            strict_permissions: true,
+            ..ScanOptions::default()
+        };
+        Ok(scan_sender_path_with_opts(path, &options)?.files)
     }
 
     fn available_space(&self, dir: &Path) -> Result<u64, CoreError> {

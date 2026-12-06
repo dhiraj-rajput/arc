@@ -196,6 +196,15 @@ export interface WhoamiResult {
 
 export interface PairStartParams {
   displayName?: string | undefined;
+  autoConfirmSas?: boolean | undefined;
+}
+
+export interface PairStatusResult {
+  status: "idle" | "waiting" | "awaiting_peer" | "awaiting_sas" | "paired";
+  sessionId?: string | undefined;
+  peerHandle?: string | undefined;
+  peerFingerprint?: string | undefined;
+  sasWords: string[];
 }
 
 export interface PairStartResult {
