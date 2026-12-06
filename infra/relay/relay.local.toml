@@ -1,3 +1,4 @@
+# Local / CI HTTP-only (regenerate with: ./gen-relay-config.sh --local 3340 --out relay.local.toml)
 # Local / CI HTTP-only relay configuration (no TLS / ACME).
 # Pair with `arcd --relay-url http://127.0.0.1:3340` for netlab or offline tests.
 

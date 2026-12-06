@@ -14,7 +14,7 @@ export function formatHelpText(): string {
     "  arc history [--limit <N>] [--json] [--no-color]",
     "  arc pause | resume | cancel <transfer-id> [--json] [--no-color]",
     "  arc doctor [--peer <id>] [--json] [--no-color]",
-    "  arc daemon <start|stop|status|install|uninstall> [--lan-only | --force-relay] [--relay-url <url>] [--config-root <dir>] [--dry-run] [--json] [--no-color]",
+    "  arc daemon <start|stop|status|install|uninstall> [--lan-only | --force-relay] [--relay-url <url>] [--port <udp-port>] [--config-root <dir>] [--dry-run] [--json] [--no-color]",
     "  arc update [--check] [--dry-run] [--registry <url>] [--json] [--no-color]",
     "  arc --version | --help",
     "",

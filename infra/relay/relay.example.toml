@@ -1,0 +1,23 @@
+# Example output of: ./gen-relay-config.sh --hostname relay-in.example.org --contact you@example.org \
+#                      --bandwidth-mbps 500 --concurrent 8 --token EXAMPLE-TOKEN-REPLACE-ME
+# Do not copy this file; generate your own (it also creates the access token). Needs iroh-relay 1.6.
+http_bind_addr = "[::]:80"
+access.shared_token = ["EXAMPLE-TOKEN-REPLACE-ME"]
+
+[tls]
+https_bind_addr = "[::]:443"
+quic_bind_addr = "[::]:7842"
+hostname = "relay-in.example.org"
+cert_mode = "LetsEncrypt"
+cert_dir = "/var/lib/iroh-relay/certs"
+contact = "you@example.org"
+prod_tls = true
+
+[limits]
+accept_conn_limit = 50.0
+accept_conn_burst = 25
+
+# 500 Mbit/s shared by 8 expected relayed transfers
+[limits.client.rx]
+bytes_per_second = 7812500
+max_burst_bytes = 15625000

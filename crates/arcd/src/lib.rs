@@ -9,6 +9,7 @@ mod inbound;
 mod pumps;
 pub mod rpc;
 mod server;
+mod settings;
 pub mod service;
 mod startup;
 

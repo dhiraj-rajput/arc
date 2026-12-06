@@ -19,6 +19,10 @@ pub struct CliOptions {
     pub ipc_path: Option<PathBuf>,
     /// Whether to advertise this node via mDNS.
     pub advertise: bool,
+    /// Fixed local UDP port (`--port`).
+    pub port: Option<u16>,
+    /// `Some(false)` after `--no-public-relays`: do not list the public n0 relays.
+    pub public_relays: Option<bool>,
 }
 
 impl Default for CliOptions {
@@ -30,6 +34,8 @@ impl Default for CliOptions {
             data_dir: None,
             ipc_path: None,
             advertise: true,
+            port: None,
+            public_relays: None,
         }
     }
 }
@@ -69,6 +75,15 @@ where
                     .ok_or_else(|| anyhow!("missing value for --relay-url"))?;
                 opts.relay_urls.push(validate_relay_url(&val)?);
             }
+            "--no-public-relays" => {
+                opts.public_relays = Some(false);
+            }
+            "--port" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow!("missing value for --port"))?;
+                opts.port = Some(parse_port(&val)?);
+            }
             "--data-dir" => {
                 let val = iter
                     .next()
@@ -100,6 +115,8 @@ where
                     opts.force_relay = parse_bool(val, "--force-relay")?;
                 } else if let Some(val) = arg.strip_prefix("--relay-url=") {
                     opts.relay_urls.push(validate_relay_url(val)?);
+                } else if let Some(val) = arg.strip_prefix("--port=") {
+                    opts.port = Some(parse_port(val)?);
                 } else if let Some(val) = arg.strip_prefix("--data-dir=") {
                     if val.trim().is_empty() {
                         bail!("--data-dir must not be empty");
@@ -129,7 +146,7 @@ where
 /// Returns human-readable usage text for `arcd`.
 #[must_use]
 pub const fn usage_text() -> &'static str {
-    "Usage: arcd [--version] [--lan-only] [--force-relay] [--relay-url <url>] [--data-dir <dir>] [--ipc-path <path>] [--advertise <true|false>]"
+    "Usage: arcd [--version] [--lan-only] [--force-relay] [--relay-url <url>] [--no-public-relays] [--port <udp-port>] [--data-dir <dir>] [--ipc-path <path>] [--advertise <true|false>]"
 }
 
 fn validate_relay_url(raw: &str) -> anyhow::Result<String> {
@@ -141,6 +158,13 @@ fn validate_relay_url(raw: &str) -> anyhow::Result<String> {
         bail!("--relay-url `{trimmed}` must begin with https:// or http://");
     }
     Ok(trimmed.to_owned())
+}
+
+fn parse_port(raw: &str) -> anyhow::Result<u16> {
+    match raw.trim().parse::<u16>() {
+        Ok(port) if port != 0 => Ok(port),
+        _ => bail!("invalid --port `{raw}` (expected 1-65535)"),
+    }
 }
 
 fn parse_bool(raw: &str, flag: &str) -> anyhow::Result<bool> {

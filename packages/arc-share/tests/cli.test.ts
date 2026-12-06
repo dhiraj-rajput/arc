@@ -554,6 +554,18 @@ describe("Phase 3: --force-relay, --relay-url, doctor --peer, and route.changed 
     });
     expect(code2).toBe(EXIT_CODES.USAGE);
     expect(err2.text()).toContain("https:// or http://");
+
+    for (const bad of ["0", "70000", "http"]) {
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(["daemon", "start", "--port", bad], {
+        stdout: out.stream,
+        stderr: err.stream,
+        isTTY: false,
+      });
+      expect(code).toBe(EXIT_CODES.USAGE);
+      expect(err.text()).toContain("--port must be a UDP port");
+    }
   });
 
   it("forwards daemonArgs and renders route.changed upgrade and doctor --peer", async () => {

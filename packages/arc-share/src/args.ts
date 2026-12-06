@@ -9,6 +9,7 @@ const OPTIONS = {
   "lan-only": { type: "boolean" },
   "force-relay": { type: "boolean" },
   "relay-url": { type: "string" },
+  port: { type: "string" },
   peer: { type: "string" },
   out: { type: "string" },
   auto: { type: "boolean" },

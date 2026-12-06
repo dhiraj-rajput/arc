@@ -15,7 +15,7 @@ use arc_notify::{DesktopNotifier, NotificationRouter, TerminalBellNotifier};
 use arc_storage::{ArcStore, janitor_clean_tmp};
 use arc_transport_iroh::{IrohConfig, IrohTransport, NetworkMode};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -56,6 +56,23 @@ pub async fn start_daemon(config: DaemonConfig) -> anyhow::Result<StartedDaemon>
     start_daemon_with_store(config, None).await
 }
 
+/// Transport settings for the daemon's configuration.
+fn build_iroh_config(config: &DaemonConfig, data_dir: &Path, secret: [u8; 32]) -> IrohConfig {
+    let mut iroh_cfg = match config.mode {
+        NetworkMode::LanOnly => IrohConfig::lan_only(data_dir),
+        NetworkMode::Hybrid => IrohConfig::hybrid(data_dir),
+        NetworkMode::ForceRelay => IrohConfig::force_relay(data_dir),
+    }
+    .with_relay_urls(config.relay_urls.clone())
+    .with_relay_token(config.relay_token.clone())
+    .with_public_relay_fallback(config.public_relay_fallback)
+    .with_port(config.port)
+    .with_secret_key(secret);
+    iroh_cfg.mdns = config.mdns;
+    iroh_cfg.loopback_only = config.loopback_only;
+    iroh_cfg
+}
+
 /// Starts `arcd` using an explicitly injected [`ArcStore`] (for deterministic tests),
 /// or opens `data_dir.join("arc.redb")` when `injected_store` is `None`.
 pub async fn start_daemon_with_store(
@@ -64,8 +81,9 @@ pub async fn start_daemon_with_store(
 ) -> anyhow::Result<StartedDaemon> {
     let data_dir = resolve_data_dir(config.data_dir.as_deref())?;
     enforce_root_and_dir_policy(&data_dir)?;
+    let config = crate::settings::with_user_settings(config, &data_dir, |k| std::env::var(k).ok());
 
-    let ipc_path = match config.ipc_path {
+    let ipc_path = match config.ipc_path.clone() {
         Some(p) => p,
         None => resolve_ipc_endpoint().context("failed to resolve local IPC endpoint")?,
     };
@@ -82,15 +100,7 @@ pub async fn start_daemon_with_store(
         .await
         .with_context(|| format!("failed to bind IPC endpoint `{}`", ipc_path.display()))?;
 
-    let mut iroh_cfg = match config.mode {
-        NetworkMode::LanOnly => IrohConfig::lan_only(&data_dir),
-        NetworkMode::Hybrid => IrohConfig::hybrid(&data_dir),
-        NetworkMode::ForceRelay => IrohConfig::force_relay(&data_dir),
-    }
-    .with_relay_urls(config.relay_urls)
-    .with_secret_key(identity.device_secret_bytes());
-    iroh_cfg.mdns = config.mdns;
-    iroh_cfg.loopback_only = config.loopback_only;
+    let iroh_cfg = build_iroh_config(&config, &data_dir, identity.device_secret_bytes());
 
     let transport = IrohTransport::bind_with_store(iroh_cfg, Arc::clone(&store))
         .await
