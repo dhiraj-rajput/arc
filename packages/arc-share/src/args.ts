@@ -1,0 +1,39 @@
+import { parseArgs } from "node:util";
+
+const OPTIONS = {
+  version: { type: "boolean", short: "v" },
+  help: { type: "boolean", short: "h" },
+  to: { type: "string" },
+  note: { type: "string" },
+  "lan-only": { type: "boolean" },
+  "force-relay": { type: "boolean" },
+  "relay-url": { type: "string" },
+  peer: { type: "string" },
+  out: { type: "string" },
+  auto: { type: "boolean" },
+  limit: { type: "string" },
+  json: { type: "boolean" },
+  "no-color": { type: "boolean" },
+  "no-tui": { type: "boolean" },
+  "peer-addr": { type: "string" },
+  yes: { type: "boolean", short: "y" },
+  reject: { type: "boolean" },
+  ask: { type: "boolean" },
+  "auto-accept": { type: "boolean" },
+  block: { type: "boolean" },
+  "max-bytes": { type: "string" },
+  "fully-trusted": { type: "boolean" },
+  device: { type: "string" },
+  reason: { type: "string" },
+  "config-root": { type: "string" },
+  "dry-run": { type: "boolean" },
+  check: { type: "boolean" },
+  registry: { type: "string" },
+  approve: { type: "boolean" },
+} as const;
+
+export function parseCliArgs(argv: string[]) {
+  return parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true });
+}
+
+export type ParsedValues = ReturnType<typeof parseCliArgs>["values"];
