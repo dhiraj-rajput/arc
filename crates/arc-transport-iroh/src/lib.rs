@@ -8,6 +8,7 @@ mod helpers;
 pub mod path_telemetry;
 mod plane;
 mod trait_impls;
+mod upload;
 
 use std::fs;
 use std::path::PathBuf;
@@ -18,7 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use arc_core::{
-    BoxFuture, CoreError, DataPlane, EndpointId, FetchResult, PreparedShare, ProbeCheck, Transport,
+    BoxFuture, CoreError, DataPlane, EndpointId, FetchResult, PreparedShare, ProbeCheck,
+    ProgressFn, Transport, UploadReport,
 };
 use arc_proto::{OfferReplyKind, OfferSummary, Ticket, WireMessage};
 use arc_safety::ScannedFile;
@@ -70,6 +72,7 @@ struct IrohTransportInner {
     store: Mutex<Option<Arc<ArcStore>>>,
     peer_telemetry: Arc<TelemetryCache>,
     wire_rx: Mutex<Option<mpsc::UnboundedReceiver<(EndpointId, WireMessage)>>>,
+    uploads: broadcast::Sender<UploadReport>,
     shut_down: AtomicBool,
 }
 
@@ -138,7 +141,8 @@ impl IrohTransport {
 
         let peer_telemetry = Arc::new(TelemetryCache::new());
         let (wire_tx, wire_rx) = mpsc::unbounded_channel();
-        let blobs_protocol = BlobsProtocol::new(&sender_store, None);
+        let (upload_events, uploads) = crate::upload::watch_uploads();
+        let blobs_protocol = BlobsProtocol::new(&sender_store, Some(upload_events));
         let control_handler =
             ArcControlHandler::new(wire_tx, Arc::clone(&peer_telemetry), memory_lookup.clone());
 
@@ -169,6 +173,7 @@ impl IrohTransport {
                 store: Mutex::new(None),
                 peer_telemetry,
                 wire_rx: Mutex::new(Some(wire_rx)),
+                uploads,
                 shut_down: AtomicBool::new(false),
             }),
         })
@@ -297,6 +302,12 @@ impl IrohTransport {
     #[must_use]
     pub fn subscribe_route_changes(&self) -> broadcast::Receiver<RouteTransition> {
         self.inner.peer_telemetry.subscribe()
+    }
+
+    /// Subscribes to reports of what peers download from this node.
+    #[must_use]
+    pub fn subscribe_uploads(&self) -> broadcast::Receiver<UploadReport> {
+        self.inner.uploads.subscribe()
     }
 
     /// Returns cached route/RTT telemetry for `peer` observed on recent connections.

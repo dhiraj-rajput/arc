@@ -448,6 +448,24 @@ id: JsonRpcId,
 result: TResult, };
 
 /**
+ * Notification payload emitted under `"offer.changed"` when an offer moves to a new state,
+ * whichever side sent it.
+ */
+export type OfferChangedEvent = { 
+/**
+ * Hex-encoded 16-byte offer identifier, also the transfer identifier.
+ */
+offerId: string, 
+/**
+ * New lifecycle state label.
+ */
+state: string, 
+/**
+ * Sanitized reason, when the state carries one.
+ */
+reason?: string, };
+
+/**
  * Summary of an inbound offer returned by `"offers.list"` or `"offer.received"`.
  */
 export type OfferItem = { 

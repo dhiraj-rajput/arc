@@ -6,6 +6,7 @@ mod offers;
 mod outcome;
 mod send;
 mod tracked;
+mod upload;
 
 use tracked::{
     EngineState, FetchMeta, InFlightError, InFlightGuard, InFlightOutcome, TrackedTransfer,
@@ -38,6 +39,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 pub use outcome::{GetOutcome, OfferAction, SendOutcome, SendOutcomeState, VerifyOutcome};
+pub use upload::UploadReport;
 
 /// Maximum display width applied to remote untrusted strings in events/logs.
 pub const DISPLAY_WIDTH_CAP: usize = 128;

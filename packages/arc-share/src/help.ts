@@ -3,7 +3,7 @@ export function formatHelpText(): string {
     "arc — Fast, secure peer-to-peer file sharing over QUIC",
     "",
     "Usage:",
-    "  arc send <path...> [--to <peer>] [--note <text>] [--lan-only | --force-relay] [--relay-url <url>] [--json] [--no-color]",
+    "  arc send <path...> [--to <peer>] [--note <text>] [--wait] [--lan-only | --force-relay] [--relay-url <url>] [--json] [--no-color]",
     "  arc get <ticket> [--out <dir>] [--lan-only | --force-relay] [--relay-url <url>] [--json] [--no-color]",
     "  arc recv [--out <dir>] [--auto] [--json] [--no-color]",
     "  arc whoami [--json] [--no-color]",

@@ -53,7 +53,10 @@ async fn e02_mdns_disabled_manual_ticket_and_doctor_vlan_hint() {
     };
     let out_dir = tmp.path().join("out");
     fs::create_dir_all(&out_dir).unwrap();
-    let got = b.fetch_by_ticket(ticket, out_dir.clone()).await.unwrap();
+    let got = b
+        .fetch_by_ticket(ticket, out_dir.clone(), &|_| {})
+        .await
+        .unwrap();
     assert_eq!(got.bytes_received, prepared.total_bytes);
     assert_eq!(
         fs::read(out_dir.join("vlan.bin")).unwrap(),
@@ -271,7 +274,10 @@ async fn e23_random_udp_port_scan_packets_ignored_without_disruption() {
     };
     let out_dir = tmp.path().join("out");
     fs::create_dir_all(&out_dir).unwrap();
-    let got = b.fetch_by_ticket(ticket, out_dir.clone()).await.unwrap();
+    let got = b
+        .fetch_by_ticket(ticket, out_dir.clone(), &|_| {})
+        .await
+        .unwrap();
     assert_eq!(
         fs::read(out_dir.join("ok.bin")).unwrap(),
         b"resilient transfer after udp junk"

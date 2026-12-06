@@ -5,6 +5,7 @@ const OPTIONS = {
   help: { type: "boolean", short: "h" },
   to: { type: "string" },
   note: { type: "string" },
+  wait: { type: "boolean" },
   "lan-only": { type: "boolean" },
   "force-relay": { type: "boolean" },
   "relay-url": { type: "string" },

@@ -231,6 +231,10 @@ pub trait Transport: Send + Sync {
     fn doctor_probe(&self) -> BoxFuture<'_, Result<Vec<ProbeCheck>, CoreError>>;
 }
 
+/// Receives the number of payload bytes a running fetch holds so far, including bytes kept
+/// from an earlier attempt. Called repeatedly, also while nothing new arrives.
+pub type ProgressFn<'a> = &'a (dyn Fn(u64) + Send + Sync);
+
 /// Payload transfer abstraction (implemented by `iroh-blobs` or `arc-stripe` outside `arc-core`).
 pub trait DataPlane: Send + Sync {
     /// Prepares and serves a scanned set of files, returning root hash and totals.
@@ -241,18 +245,20 @@ pub trait DataPlane: Send + Sync {
     ) -> BoxFuture<'_, Result<PreparedShare, CoreError>>;
 
     /// Fetches and verifies payload referenced by `ticket` into `out_dir`.
-    fn fetch_by_ticket(
-        &self,
+    fn fetch_by_ticket<'a>(
+        &'a self,
         ticket: Ticket,
         out_dir: PathBuf,
-    ) -> BoxFuture<'_, Result<FetchResult, CoreError>>;
+        progress: ProgressFn<'a>,
+    ) -> BoxFuture<'a, Result<FetchResult, CoreError>>;
 
     /// Fetches and verifies an accepted peer offer into `out_dir`.
-    fn fetch_offer(
-        &self,
+    fn fetch_offer<'a>(
+        &'a self,
         peer: EndpointId,
         summary: OfferSummary,
         selection: Option<Vec<usize>>,
         out_dir: PathBuf,
-    ) -> BoxFuture<'_, Result<FetchResult, CoreError>>;
+        progress: ProgressFn<'a>,
+    ) -> BoxFuture<'a, Result<FetchResult, CoreError>>;
 }

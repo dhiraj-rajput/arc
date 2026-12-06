@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use arc_core::fakes::{FakeClock, FakeDataPlane, FakeFs, FakeTransport, RecordingEventSink};
 use arc_core::{
     ArcEngine, ArcStore, BoxFuture, CoreError, CoreEvent, DataPlane, EndpointId, FetchResult,
-    HistoryRecord, HistoryStatus, PreparedShare, RateEstimator, RealFs,
+    HistoryRecord, HistoryStatus, PreparedShare, ProgressFn, RateEstimator, RealFs,
 };
 use arc_proto::{OfferSummary, Ticket};
 use arc_safety::ScannedFile;
@@ -128,11 +128,12 @@ impl DataPlane for ControlledDataPlane {
         self.0.inner.send_file(files, lan_only)
     }
 
-    fn fetch_by_ticket(
-        &self,
+    fn fetch_by_ticket<'a>(
+        &'a self,
         ticket: Ticket,
         out_dir: PathBuf,
-    ) -> BoxFuture<'_, Result<FetchResult, CoreError>> {
+        progress: ProgressFn<'a>,
+    ) -> BoxFuture<'a, Result<FetchResult, CoreError>> {
         Box::pin(async move {
             self.0.fetch_calls.fetch_add(1, Ordering::SeqCst);
             self.0.entered.notify_waiters();
@@ -141,24 +142,28 @@ impl DataPlane for ControlledDataPlane {
                 self.0.panic_first.swap(0, Ordering::SeqCst) != 1,
                 "simulated data plane panic (F11)"
             );
-            self.0.inner.fetch_by_ticket(ticket, out_dir).await
+            self.0
+                .inner
+                .fetch_by_ticket(ticket, out_dir, progress)
+                .await
         })
     }
 
-    fn fetch_offer(
-        &self,
+    fn fetch_offer<'a>(
+        &'a self,
         peer: EndpointId,
         summary: OfferSummary,
         selection: Option<Vec<usize>>,
         out_dir: PathBuf,
-    ) -> BoxFuture<'_, Result<FetchResult, CoreError>> {
+        progress: ProgressFn<'a>,
+    ) -> BoxFuture<'a, Result<FetchResult, CoreError>> {
         Box::pin(async move {
             self.0.fetch_calls.fetch_add(1, Ordering::SeqCst);
             self.0.entered.notify_waiters();
             self.0.release.notified().await;
             self.0
                 .inner
-                .fetch_offer(peer, summary, selection, out_dir)
+                .fetch_offer(peer, summary, selection, out_dir, progress)
                 .await
         })
     }

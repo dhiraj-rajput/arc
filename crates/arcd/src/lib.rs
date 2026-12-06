@@ -16,7 +16,9 @@ use std::time::Duration;
 
 pub use config::DaemonConfig;
 use inbound::handle_incoming_wire_message;
-use pumps::{BackgroundPumps, spawn_outbox_pump, spawn_route_pump, spawn_wire_pump};
+use pumps::{
+    BackgroundPumps, spawn_outbox_pump, spawn_route_pump, spawn_upload_pump, spawn_wire_pump,
+};
 use server::run_accept_loop;
 pub use server::run_daemon;
 pub use startup::{StartedDaemon, start_daemon, start_daemon_with_store};

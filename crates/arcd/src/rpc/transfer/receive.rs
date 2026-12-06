@@ -157,13 +157,6 @@ pub(in crate::rpc) async fn handle_recv(
         for offer in pending {
             let _guard = ctx.enter_transfer();
             let transfer_id = encode_hex(&offer.summary.offer_id);
-            ctx.engine.events().register_transfer_meta(
-                &transfer_id,
-                Some(offer.peer),
-                None,
-                None,
-                offer.summary.file_count.max(1),
-            );
             if let Err(err) = accept_offer_and_quarantine(
                 ctx,
                 offer.summary.offer_id,
@@ -218,7 +211,17 @@ pub async fn accept_offer_and_quarantine(
     selection: Option<Vec<usize>>,
     override_fully_trusted: Option<bool>,
 ) -> anyhow::Result<arc_core::GetOutcome> {
-    let peer = ctx.engine.get_offer(&offer_id).map(|r| r.peer);
+    let record = ctx.engine.get_offer(&offer_id);
+    let peer = record.as_ref().map(|r| r.peer);
+    if let Some(rec) = &record {
+        ctx.engine.events().register_transfer_meta(
+            &encode_hex(&offer_id),
+            Some(rec.peer),
+            None,
+            None,
+            rec.summary.file_count,
+        );
+    }
     let outcome = ctx
         .engine
         .accept_offer(offer_id, selection, &out_dir)

@@ -67,6 +67,13 @@ impl RateEstimator {
         }
     }
 
+    /// Sets the starting point to `bytes_transferred` without counting it as throughput, for
+    /// bytes that were already stored before this observation window (a resumed download).
+    pub const fn rebase(&mut self, bytes_transferred: u64, now_ms: u64) {
+        self.last_bytes = bytes_transferred;
+        self.last_time_ms = Some(now_ms);
+    }
+
     /// Records a progress observation at `now_ms` milliseconds.
     #[allow(clippy::cast_precision_loss)]
     pub fn record(&mut self, bytes_transferred: u64, total_bytes: u64, now_ms: u64) {

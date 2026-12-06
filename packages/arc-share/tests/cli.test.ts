@@ -854,3 +854,111 @@ describe("Phase 3: --force-relay, --relay-url, doctor --peer, and route.changed 
     expect(out.text()).toContain("Received.");
   });
 });
+
+describe("live transfer progress", () => {
+  const progress = (bytes: number, state = "transferring"): JsonRpcNotification => ({
+    jsonrpc: "2.0",
+    method: "transfer.progress",
+    params: {
+      transferId: "tx",
+      state,
+      bytesTransferred: bytes,
+      totalBytes: 4096,
+      filesDone: 0,
+      filesTotal: 1,
+      route: "relay",
+    },
+  });
+  const received = { transferId: "tx", outDir: "/tmp", filesReceived: 1, bytesReceived: 4096 };
+
+  const runGet = async (isTTY: boolean, events: JsonRpcNotification[]) => {
+    const out = createCaptureStream();
+    const fakeIpc = createFakeIpc({
+      call: async () => {
+        for (const event of events) {
+          fakeIpc.emitNotification(event);
+        }
+        return received;
+      },
+    });
+    const code = await runCli(["get", "arc1_00"], {
+      stdout: out.stream,
+      stderr: createCaptureStream().stream,
+      isTTY,
+      env: { NO_UPDATE_NOTIFIER: "1" },
+      connectIpc: async () => fakeIpc,
+    });
+    expect(code).toBe(EXIT_CODES.OK);
+    return out.text();
+  };
+
+  it("redraws one status line on a terminal and ends it before the result", async () => {
+    const text = await runGet(true, [progress(1024), progress(2048)]);
+    expect(text).toContain("\r\u001b[2K[tx] transferring 25% route=relay (1.0 KB of 4.0 KB)");
+    expect(text).toContain("(2.0 KB of 4.0 KB)\nReceived 1 file(s)");
+  });
+
+  it("limits plain output to state changes and the final byte count", async () => {
+    const text = await runGet(false, [
+      progress(1024),
+      progress(2048),
+      progress(3072),
+      progress(4096),
+      progress(4096, "verifying"),
+    ]);
+    expect(text.split("\n").filter((line) => line.startsWith("[tx]"))).toEqual([
+      "[tx] transferring 25% route=relay (1.0 KB of 4.0 KB)",
+      "[tx] transferring 100% route=relay (4.0 KB of 4.0 KB)",
+      "[tx] verifying 100% route=relay (4.0 KB of 4.0 KB)",
+    ]);
+  });
+});
+
+describe("arc send --wait", () => {
+  const runSend = async (ending: JsonRpcNotification, early: boolean) => {
+    const out = createCaptureStream();
+    const fakeIpc = createFakeIpc({
+      call: async (method) => {
+        if (method === "send") {
+          if (early) {
+            fakeIpc.emitNotification(ending);
+          } else {
+            setTimeout(() => fakeIpc.emitNotification(ending), 20);
+          }
+          return { transferId: "tx", state: "queued" };
+        }
+        return {};
+      },
+    });
+    const code = await runCli(["send", "./a.txt", "--to", "bob", "--wait"], {
+      stdout: out.stream,
+      stderr: createCaptureStream().stream,
+      isTTY: false,
+      env: { NO_UPDATE_NOTIFIER: "1" },
+      connectIpc: async () => fakeIpc,
+    });
+    return { code, text: out.text() };
+  };
+
+  it("returns once the peer has the files", async () => {
+    const done: JsonRpcNotification = {
+      jsonrpc: "2.0",
+      method: "transfer.done",
+      params: { transferId: "tx", ok: true, filesTransferred: 1, bytesTransferred: 1 },
+    };
+    for (const early of [true, false]) {
+      const { code, text } = await runSend(done, early);
+      expect(code).toBe(EXIT_CODES.OK);
+      expect(text).toContain("The peer has the files.");
+    }
+  });
+
+  it("exits with the declined code when the peer says no", async () => {
+    const { code, text } = await runSend(
+      { jsonrpc: "2.0", method: "offer.changed", params: { offerId: "tx", state: "declined" } },
+      false,
+    );
+    expect(code).toBe(EXIT_CODES.DECLINED);
+    expect(text).toContain("declined");
+  });
+});

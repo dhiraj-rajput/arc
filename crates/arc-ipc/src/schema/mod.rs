@@ -111,6 +111,7 @@ fn export_all_types(cfg: &Config) -> Result<(), IpcError> {
     export_one!(ContactRevokeParams);
     export_one!(ContactRevokeResult);
     export_one!(OfferItem);
+    export_one!(OfferChangedEvent);
     export_one!(OffersListResult);
     export_one!(OfferRespondParams);
     export_one!(DaemonServiceParams);

@@ -14,7 +14,7 @@ pub mod traits;
 pub use arc_storage::{ArcStore, HistoryFile, HistoryRecord, HistoryStatus};
 pub use engine::{
     ArcEngine, DISPLAY_WIDTH_CAP, GetOutcome, OfferAction, SendOutcome, SendOutcomeState,
-    VerifyOutcome, parse_endpoint_id,
+    UploadReport, VerifyOutcome, parse_endpoint_id,
 };
 pub use error::CoreError;
 pub use outbox::{
@@ -33,5 +33,5 @@ pub use state::{
 pub use telemetry::{DEFAULT_EWMA_ALPHA, RateEstimator, TransferSnapshot};
 pub use traits::{
     BoxFuture, Clock, CoreEvent, DataPlane, EndpointId, EventSink, FetchResult, Fs, OfferId,
-    PreparedShare, ProbeCheck, ProbeStatus, RealFs, RootHash, SystemClock, Transport,
+    PreparedShare, ProbeCheck, ProbeStatus, ProgressFn, RealFs, RootHash, SystemClock, Transport,
 };

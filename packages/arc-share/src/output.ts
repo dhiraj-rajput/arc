@@ -1,7 +1,6 @@
 import { sanitizeTerminalText } from "./escape.js";
 import { IpcError } from "./ipc-client.js";
-import type { RouteChangedEvent, TransferProgressEvent } from "./ipc-types.js";
-import { EXIT_CODES, type ExitCode, type IpcConnectionLike, UsageError } from "./runtime.js";
+import { EXIT_CODES, type ExitCode, UsageError } from "./runtime.js";
 
 function sanitizeJsonValue(value: unknown): unknown {
   if (typeof value === "string") {
@@ -115,95 +114,4 @@ export function emitError(
     stderr.write(`${label} ${message}\n`);
   }
   return code;
-}
-
-function formatThroughput(bytesPerSec: number): string {
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
-    return "0 B/s";
-  }
-  if (bytesPerSec < 1024) {
-    return `${Math.round(bytesPerSec)} B/s`;
-  }
-  if (bytesPerSec < 1024 * 1024) {
-    return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
-  }
-  if (bytesPerSec < 1024 * 1024 * 1024) {
-    return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
-  }
-  return `${(bytesPerSec / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
-}
-
-export function attachNotificationPrinter(
-  client: IpcConnectionLike,
-  stdout: { write: (chunk: string) => unknown },
-  command: string,
-  jsonFlag: boolean,
-): () => void {
-  return client.onNotification((notification) => {
-    if (jsonFlag) {
-      writeNdjson(stdout, {
-        type: "event",
-        command,
-        method: notification.method,
-        ...(notification.seq !== undefined ? { seq: notification.seq } : {}),
-        ...(notification.params !== undefined ? { params: notification.params } : {}),
-      });
-    } else if (notification.method === "transfer.progress") {
-      const params = notification.params as Partial<TransferProgressEvent> | undefined;
-      const transferId = typeof params?.transferId === "string" ? params.transferId : "";
-      const state = typeof params?.state === "string" ? params.state : "progress";
-      const safeId = sanitizeTerminalText(transferId);
-      const safeState = sanitizeTerminalText(state);
-      const parts: string[] = [`[${safeId}] ${safeState}`];
-
-      if (
-        typeof params?.bytesTransferred === "number" &&
-        typeof params?.totalBytes === "number" &&
-        Number.isFinite(params.bytesTransferred) &&
-        Number.isFinite(params.totalBytes) &&
-        params.totalBytes > 0
-      ) {
-        const pct = Math.min(
-          100,
-          Math.max(0, Math.floor((params.bytesTransferred / params.totalBytes) * 100)),
-        );
-        parts.push(`${pct}%`);
-      }
-      if (typeof params?.route === "string" && params.route.length > 0) {
-        parts.push(`route=${sanitizeTerminalText(params.route)}`);
-      }
-      if (
-        typeof params?.throughputBytesPerSec === "number" &&
-        Number.isFinite(params.throughputBytesPerSec)
-      ) {
-        parts.push(formatThroughput(params.throughputBytesPerSec));
-      }
-      if (params?.stalled === true) {
-        parts.push("stalled");
-      } else if (typeof params?.etaSecs === "number" && Number.isFinite(params.etaSecs)) {
-        parts.push(`eta=${Math.max(0, Math.floor(params.etaSecs))}s`);
-      }
-
-      stdout.write(`${parts.join(" ")}\n`);
-    } else if (notification.method === "route.changed") {
-      const params = notification.params as Partial<RouteChangedEvent> | undefined;
-      const toRoute =
-        typeof params?.toRoute === "string" ? sanitizeTerminalText(params.toRoute) : "unknown";
-      const fromRoute =
-        typeof params?.fromRoute === "string" ? sanitizeTerminalText(params.fromRoute) : undefined;
-      const peerId =
-        typeof params?.peerId === "string"
-          ? sanitizeTerminalText(params.peerId.slice(0, 12))
-          : "peer";
-      const rtt =
-        typeof params?.rttMs === "number" && Number.isFinite(params.rttMs)
-          ? ` (${Math.max(0, Math.round(params.rttMs))}ms)`
-          : "";
-      if (params?.upgraded && fromRoute) {
-        stdout.write(`[${peerId}] route upgraded: ${fromRoute} -> ${toRoute}${rtt}\n`);
-      } else {
-        stdout.write(`[${peerId}] route=${toRoute}${rtt}\n`);
-      }
-    }
-  });
 }

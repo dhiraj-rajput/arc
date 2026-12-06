@@ -2,7 +2,7 @@
 
 use super::{
     BackgroundPumps, DaemonConfig, TMP_JANITOR_MAX_AGE_SECS, run_accept_loop, spawn_outbox_pump,
-    spawn_route_pump, spawn_wire_pump,
+    spawn_route_pump, spawn_upload_pump, spawn_wire_pump,
 };
 use crate::env::{enforce_root_and_dir_policy, resolve_data_dir, resolve_default_downloads_dir};
 use crate::events::DaemonEventSink;
@@ -134,6 +134,7 @@ pub async fn start_daemon_with_store(
         wire: spawn_wire_pump(&ctx, &shutdown_notify),
         route: spawn_route_pump(&ctx, &transport, &engine, &shutdown_notify),
         outbox: spawn_outbox_pump(&ctx, &shutdown_notify),
+        upload: spawn_upload_pump(&ctx, &shutdown_notify),
     };
 
     info!(

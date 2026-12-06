@@ -10,6 +10,8 @@ export interface ReceiveLoopOptions {
   /** Asks the user a question and resolves with what they typed. */
   ask: (question: string) => Promise<string>;
   outDir?: string | undefined;
+  /** Finishes a redrawn progress line before the loop prints its own text. */
+  endStatusLine?: (() => void) | undefined;
   /** Accept offers from paired contacts without asking. */
   auto: boolean;
 }
@@ -44,8 +46,10 @@ async function answerOffer(options: ReceiveLoopOptions, offer: OfferItem): Promi
   };
   try {
     await client.call(method, params, NO_TIMEOUT);
+    options.endStatusLine?.();
     stdout.write(answer === "y" ? "Received.\n" : "Declined.\n");
   } catch (err) {
+    options.endStatusLine?.();
     const message = err instanceof Error ? err.message : String(err);
     stdout.write(`Failed: ${sanitizeTerminalText(message)}\n`);
   }

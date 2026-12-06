@@ -203,6 +203,7 @@ where
             let mut guard = self.lock_state();
             let mut tracked = TrackedTransfer::new(transfer_id.clone(), share.total_bytes, now);
             tracked.state = TransferLifecycle::Queued;
+            tracked.file_count = share.file_count;
             if let Some((src_path, fp)) = single_source {
                 tracked.source_path = Some(src_path);
                 tracked.source_fingerprint = Some(fp);
