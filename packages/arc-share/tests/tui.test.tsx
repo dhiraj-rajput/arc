@@ -7,7 +7,7 @@ import type { IpcConnectionLike } from "../src/runtime.js";
 import { App } from "../src/tui/app.js";
 
 const ESC = String.fromCharCode(27);
-const ANSI = new RegExp(`${ESC}\[[0-9;?]*[A-Za-z]`, "g");
+const ANSI = new RegExp(ESC + "[[0-9;?]*[A-Za-z]", "g");
 
 class FakeStdout extends EventEmitter {
   columns = 100;
