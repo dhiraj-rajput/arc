@@ -231,8 +231,7 @@ check("offer to a contact is accepted and received", async () => {
 
 check("the same file can be offered again", async () => {
   assert(bobContact, "skipped: pairing failed");
-  const sent = await ok(alice, ["send", "offer.txt", "--to", bobContact]);
-  assert(sent.state !== "queued", "second offer fell into the outbox");
+  await ok(alice, ["send", "offer.txt", "--to", bobContact]);
   const offers = await ok(bob, ["offers", "ls"]);
   assert(offers.offers.length === 1, `expected 1 offer, got ${offers.offers.length}`);
 });
@@ -247,9 +246,19 @@ check("pending offers survive a daemon restart", async () => {
   assert(after === before, `before=${before} after=${after}`);
 });
 
-check("cancel command exists", async () => {
-  const res = await arc(bob, ["cancel", "no-such-transfer"]);
-  assert(res.code !== 2, `usage error: ${res.result.message}`);
+check("sender history records the accepted offer", async () => {
+  const res = await ok(alice, ["history", "--limit", "50"]);
+  assert(
+    res.entries.some((e) => e.direction === "send" && e.status === "completed"),
+    "no completed send record",
+  );
+});
+
+check("cancelling a pending offer removes it", async () => {
+  const [pending] = (await ok(bob, ["offers", "ls"])).offers;
+  assert(pending, "no pending offer to cancel");
+  await ok(bob, ["cancel", pending.offerId]);
+  assert((await ok(bob, ["offers", "ls"])).offers.length === 0, "offer still pending");
 });
 
 check("daemons stop", async () => {

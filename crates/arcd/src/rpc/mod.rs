@@ -38,10 +38,12 @@ const MAX_RPC_ERROR_WIDTH: usize = 256;
 const MAX_RPC_PATH_WIDTH: usize = 4096;
 
 mod daemon_service;
+mod errors;
 mod social;
 mod transfer;
 
 use daemon_service::{handle_daemon_install, handle_daemon_uninstall};
+use errors::rpc_code;
 use social::{
     handle_contacts_list, handle_contacts_revoke, handle_contacts_trust, handle_offers_accept,
     handle_offers_decline, handle_offers_list, handle_pair_confirm, handle_pair_join,
@@ -49,8 +51,8 @@ use social::{
 };
 pub use transfer::accept_offer_and_quarantine;
 use transfer::{
-    handle_doctor, handle_get, handle_history, handle_pause, handle_recv, handle_resume,
-    handle_send, handle_verify,
+    handle_cancel, handle_doctor, handle_get, handle_history, handle_pause, handle_recv,
+    handle_resume, handle_send, handle_verify,
 };
 const REPLY_CHANNEL_CAPACITY: usize = 64;
 
@@ -129,6 +131,17 @@ impl DaemonContext {
         self.shutdown_notify.notify_waiters();
     }
 
+    /// Completes once shutdown has been requested.
+    async fn shutdown_requested(&self) {
+        // Register before checking the flag so a request cannot slip in between.
+        let notified = self.shutdown_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if !self.is_shutting_down() {
+            notified.await;
+        }
+    }
+
     /// Returns `true` if shutdown has been requested.
     #[must_use]
     pub fn is_shutting_down(&self) -> bool {
@@ -195,7 +208,12 @@ pub async fn handle_connection(stream: LocalIpcStream, ctx: Arc<DaemonContext>) 
     let mut pending_workers = Vec::new();
 
     loop {
-        match reader.next_frame().await {
+        let frame = tokio::select! {
+            biased;
+            () = ctx.shutdown_requested() => break,
+            frame = reader.next_frame() => frame,
+        };
+        match frame {
             Ok(None) => break,
             Ok(Some(IncomingFrame::MalformedStrike { reply, strikes })) => {
                 debug!(strikes, "malformed JSON-RPC strike on IPC connection");
@@ -216,31 +234,7 @@ pub async fn handle_connection(stream: LocalIpcStream, ctx: Arc<DaemonContext>) 
                 break;
             }
             Ok(Some(IncomingFrame::Request(req))) => {
-                let req_id = req.id.clone();
-                let worker_ctx = Arc::clone(&ctx);
-                let worker_reply = reply_tx.clone();
-
-                // Isolate each request handler so panics are caught without killing `arcd` (§3.8).
-                let supervisor = tokio::spawn(async move {
-                    let inner_handle =
-                        tokio::spawn(async move { dispatch_request(&worker_ctx, req).await });
-                    let response_val = match inner_handle.await {
-                        Ok(val) => val,
-                        Err(join_err) => {
-                            error!(error = %join_err, "isolated RPC request task panicked or failed");
-                            serde_json::to_value(JsonRpcErrorResponse::new(
-                                Some(req_id),
-                                RPC_INTERNAL_ERROR,
-                                "internal daemon error",
-                                None,
-                            ))
-                            .unwrap_or(serde_json::Value::Null)
-                        }
-                    };
-                    if !response_val.is_null() {
-                        let _ = worker_reply.send(response_val).await;
-                    }
-                });
+                let supervisor = spawn_request(Arc::clone(&ctx), reply_tx.clone(), req);
                 pending_workers.retain(|h: &tokio::task::JoinHandle<()>| !h.is_finished());
                 pending_workers.push(supervisor);
             }
@@ -256,6 +250,34 @@ pub async fn handle_connection(stream: LocalIpcStream, ctx: Arc<DaemonContext>) 
     }
     drop(reply_tx);
     let _ = writer_task.await;
+}
+
+/// Runs one request on its own task so a panic is contained without killing `arcd` (§3.8).
+fn spawn_request(
+    ctx: Arc<DaemonContext>,
+    reply: mpsc::Sender<serde_json::Value>,
+    req: JsonRpcRequest<serde_json::Value>,
+) -> tokio::task::JoinHandle<()> {
+    let req_id = req.id.clone();
+    tokio::spawn(async move {
+        let inner = tokio::spawn(async move { dispatch_request(&ctx, req).await });
+        let response = match inner.await {
+            Ok(val) => val,
+            Err(join_err) => {
+                error!(error = %join_err, "isolated RPC request task panicked or failed");
+                serde_json::to_value(JsonRpcErrorResponse::new(
+                    Some(req_id),
+                    RPC_INTERNAL_ERROR,
+                    "internal daemon error",
+                    None,
+                ))
+                .unwrap_or(serde_json::Value::Null)
+            }
+        };
+        if !response.is_null() {
+            let _ = reply.send(response).await;
+        }
+    })
 }
 
 async fn dispatch_request(
@@ -274,6 +296,7 @@ async fn dispatch_request(
         "recv" => handle_recv(ctx, id, params).await,
         "verify" => handle_verify(ctx, id, params).await,
         "history" => handle_history(ctx, id, params),
+        "cancel" => handle_cancel(ctx, id, params).await,
         "pause" => handle_pause(ctx, id, params),
         "resume" => handle_resume(ctx, id, params),
         "identity.whoami" => handle_whoami(ctx, id),
@@ -326,6 +349,7 @@ fn handle_handshake(
         "history".to_owned(),
         "pause".to_owned(),
         "resume".to_owned(),
+        "cancel".to_owned(),
         "doctor".to_owned(),
         "status".to_owned(),
         "shutdown".to_owned(),
@@ -398,6 +422,10 @@ fn ok_response<T: Serialize>(id: JsonRpcId, result: T) -> serde_json::Value {
         result,
     })
     .unwrap_or(serde_json::Value::Null)
+}
+
+fn core_error_response(id: JsonRpcId, err: &arc_core::CoreError) -> serde_json::Value {
+    err_response(Some(id), rpc_code(err), &err.to_string())
 }
 
 fn err_response(id: Option<JsonRpcId>, code: i32, message: &str) -> serde_json::Value {

@@ -148,6 +148,13 @@ pub enum OfferReplyKind {
     },
     /// Defer decision for later.
     Defer,
+    /// The accepted payload was downloaded and verified.
+    Completed,
+    /// The accepted payload could not be downloaded or verified.
+    Failed {
+        /// Explanation shown to the sender.
+        reason: String,
+    },
 }
 
 impl WireMessage {
@@ -237,10 +244,10 @@ impl OfferReplyKind {
                     });
                 }
             }
-            Self::Decline { reason } => {
+            Self::Decline { reason } | Self::Failed { reason } => {
                 check_str_cap("reason", reason, MAX_NOTE_BYTES)?;
             }
-            Self::Accept { selection: None } | Self::Defer => {}
+            Self::Accept { selection: None } | Self::Defer | Self::Completed => {}
         }
         Ok(())
     }

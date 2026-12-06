@@ -4,11 +4,16 @@
 //! that grows past that declaration is aborted. Dropping the future also aborts the download,
 //! which is what lets cancel and pause interrupt a transfer.
 
+use std::time::Duration;
+
 use iroh_blobs::HashAndFormat;
 use iroh_blobs::api::downloader::{DownloadProgressItem, Downloader, Shuffled};
 use n0_future::StreamExt;
 
 use crate::error::TransportError;
+
+/// Longest silence tolerated while connecting or between progress reports.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Protocol overhead tolerated above the declared payload size.
 const BASE_SLACK_BYTES: u64 = 1024 * 1024;
@@ -29,13 +34,22 @@ pub(super) async fn download_capped(
     max_bytes: u64,
 ) -> Result<(), TransportError> {
     let failed = |detail: String| TransportError::Blobs(format!("download failed: {detail}"));
-    let mut progress = downloader
-        .download(content, Shuffled::new(vec![peer_id]))
-        .stream()
+    let stalled = || {
+        TransportError::Stream(format!(
+            "peer unreachable or stalled for {} seconds",
+            IDLE_TIMEOUT.as_secs()
+        ))
+    };
+    let request = downloader.download(content, Shuffled::new(vec![peer_id]));
+    let mut progress = tokio::time::timeout(IDLE_TIMEOUT, request.stream())
         .await
+        .map_err(|_| stalled())?
         .map_err(|e| failed(e.to_string()))?;
 
-    while let Some(item) = progress.next().await {
+    while let Some(item) = tokio::time::timeout(IDLE_TIMEOUT, progress.next())
+        .await
+        .map_err(|_| stalled())?
+    {
         match item {
             DownloadProgressItem::Progress(received) if received > max_bytes => {
                 return Err(failed(format!(

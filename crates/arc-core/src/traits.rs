@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use arc_proto::{OfferSummary, Ticket, WireMessage};
-use arc_safety::{ScannedFile, scan_sender_path};
+use arc_safety::{ScannedFile, is_dir_read_only, scan_sender_path};
 use arc_storage::HistoryFile;
 
 use crate::error::CoreError;
@@ -174,22 +174,17 @@ impl Fs for RealFs {
     }
 
     fn available_space(&self, dir: &Path) -> Result<u64, CoreError> {
-        if !dir.exists() {
-            return Ok(u64::MAX);
-        }
-        let meta = fs::metadata(dir).map_err(arc_safety::SafetyError::from)?;
-        if meta.permissions().readonly() {
+        if let Ok(meta) = fs::metadata(dir)
+            && is_dir_read_only(&meta)
+        {
             return Err(CoreError::Safety(
                 arc_safety::SafetyError::DestinationReadOnly {
                     path: dir.to_path_buf(),
                 },
             ));
         }
-        // Portable fallback without OS-specific statvfs FFI inside `#![forbid(unsafe_code)]`.
-        // Concrete daemon disk checks can wrap `RealFs` or inject platform space queries.
-        Ok(u64::MAX)
+        Ok(arc_safety::available_space(dir)?)
     }
-
     fn create_dir_all(&self, dir: &Path) -> Result<(), CoreError> {
         fs::create_dir_all(dir).map_err(arc_safety::SafetyError::from)?;
         Ok(())

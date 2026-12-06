@@ -215,7 +215,7 @@ impl ResumableReceiverFile {
                 dest_dir.display()
             )));
         }
-        if dir_meta.permissions().readonly() {
+        if crate::space::is_dir_read_only(&dir_meta) {
             return Err(SafetyError::DestinationReadOnly {
                 path: dest_dir.to_path_buf(),
             });
@@ -428,7 +428,7 @@ fn ensure_arc_tmp_dir(dest_dir: &Path) -> Result<PathBuf, SafetyError> {
                     tmp_dir.display()
                 )));
             }
-            if meta.permissions().readonly() {
+            if crate::space::is_dir_read_only(&meta) {
                 return Err(SafetyError::DestinationReadOnly { path: tmp_dir });
             }
         }

@@ -8,6 +8,7 @@ pub mod hash_pool;
 pub mod ignore;
 pub mod path;
 pub mod quarantine;
+mod space;
 pub mod terminal;
 pub mod write_queue;
 
@@ -25,5 +26,6 @@ pub use path::{
     scan_sender_path_with_opts,
 };
 pub use quarantine::{QuarantineOutcome, apply_quarantine, has_quarantine_marker};
+pub use space::{available_space, is_dir_read_only};
 pub use terminal::{sanitize_display, sanitize_json_text};
 pub use write_queue::{DiskWriteQueue, WriteReceipt};

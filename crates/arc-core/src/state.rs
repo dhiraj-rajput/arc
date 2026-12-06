@@ -281,7 +281,9 @@ impl PendingOfferStore {
             if let Some(rec) = self.records.get_mut(&id) {
                 let key = (rec.peer, rec.summary.root_hash);
                 if rec.transition(OfferState::Expired, now_unix).is_ok() {
-                    self.active_dedupe.remove(&key);
+                    if rec.direction == OfferDirection::Inbound {
+                        self.active_dedupe.remove(&key);
+                    }
                     expired_ids.push(id);
                 }
             }
@@ -370,13 +372,6 @@ impl PendingOfferStore {
             });
         }
 
-        let dedupe_key = (peer, summary.root_hash);
-        if self.active_dedupe.contains_key(&dedupe_key) {
-            return Err(CoreError::DuplicateOffer {
-                offer_id: encode_hex(&offer_id),
-            });
-        }
-
         let record = OfferRecord {
             peer,
             direction: OfferDirection::Outbound,
@@ -386,7 +381,6 @@ impl PendingOfferStore {
             updated_at_unix: now_unix,
         };
         self.records.insert(offer_id, record);
-        self.active_dedupe.insert(dedupe_key, offer_id);
         Ok(())
     }
 
@@ -426,7 +420,8 @@ impl PendingOfferStore {
             self.pending_queue.retain(|id| id != offer_id);
         }
 
-        if snapshot.state.is_terminal() {
+        // Dedupe and cooldown protect the local pending queue, so only inbound offers count.
+        if snapshot.state.is_terminal() && snapshot.direction == OfferDirection::Inbound {
             let key = (snapshot.peer, snapshot.summary.root_hash);
             self.active_dedupe.remove(&key);
             if matches!(snapshot.state, OfferState::Declined { .. }) {

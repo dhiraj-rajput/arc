@@ -1,5 +1,6 @@
 //! Identity, pairing, contacts and offers RPC handlers.
 
+use super::core_error_response;
 use super::{
     Arc, Clock, ContactRevokeParams, ContactTrustParams, DaemonContext, GetResult, JsonRpcId,
     NotificationAction, OfferRespondParams, OffersListResult, PairConfirmParams, PairJoinParams,
@@ -207,7 +208,10 @@ pub(super) async fn handle_offers_accept(
                 bytes_received: outcome.bytes_received,
             },
         ),
-        Err(err) => err_response(Some(id), RPC_INTERNAL_ERROR, &err.to_string()),
+        Err(err) => match err.downcast_ref::<arc_core::CoreError>() {
+            Some(core) => core_error_response(id, core),
+            None => err_response(Some(id), RPC_INTERNAL_ERROR, &err.to_string()),
+        },
     }
 }
 
@@ -233,7 +237,6 @@ pub(super) async fn handle_offers_decline(
     let reason = parsed.reason.unwrap_or_else(|| "declined".to_owned());
     match ctx.engine.decline_offer(offer_id, &reason).await {
         Ok(()) => {
-            let _ = ctx.store.remove_pending_offer(&offer_id);
             let _ = ctx
                 .notifier
                 .resolve_offer_action(NotificationAction::Decline { offer_id })

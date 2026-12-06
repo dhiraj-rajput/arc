@@ -177,7 +177,7 @@ fn ensure_writable_dir(dir: &Path) -> anyhow::Result<()> {
     if !meta.is_dir() {
         bail!("`{}` exists and is not a directory", dir.display());
     }
-    if meta.permissions().readonly() {
+    if arc_safety::is_dir_read_only(&meta) {
         bail!("directory `{}` is read-only", dir.display());
     }
     #[cfg(unix)]

@@ -59,6 +59,8 @@ fn wire_message_strategy() -> impl Strategy<Value = WireMessage> {
             .prop_map(|selection| OfferReplyKind::Accept { selection }),
         bounded_str(MAX_NOTE_BYTES).prop_map(|reason| OfferReplyKind::Decline { reason }),
         Just(OfferReplyKind::Defer),
+        Just(OfferReplyKind::Completed),
+        bounded_str(MAX_NOTE_BYTES).prop_map(|reason| OfferReplyKind::Failed { reason }),
     ];
 
     let reply = (any::<[u8; 16]>(), reply_kind)

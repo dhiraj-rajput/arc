@@ -368,6 +368,45 @@ async fn concurrent_downloads_and_100_small_transfers_d08_f07() {
 }
 
 #[tokio::test]
+async fn pause_stops_the_download_and_resume_starts_it_again() {
+    let sender = make_engine(0x61);
+    sender.fs().insert_file("/src/paused.bin", vec![5u8; 256]);
+    let ticket = sender
+        .send(&[PathBuf::from("/src/paused.bin")], None, None, false)
+        .await
+        .unwrap()
+        .ticket
+        .unwrap();
+    let decoded = Ticket::decode(&ticket, 10_000).unwrap();
+    let controlled = ControlledDataPlane::new(sender.data_plane().clone());
+    let receiver = Arc::new(ArcEngine::new(
+        FakeTransport::new([0x62; 32]),
+        controlled.clone(),
+        FakeClock::new(10_020),
+        FakeFs::new(100_000_000),
+        RecordingEventSink::new(),
+    ));
+
+    let entered = controlled.entered().notified();
+    let worker = Arc::clone(&receiver);
+    let handle =
+        tokio::spawn(async move { worker.get_by_ticket(&ticket, Path::new("/out")).await });
+    entered.await;
+
+    let id = hex_prefix_16(&decoded.root_hash);
+    let entered_again = controlled.entered().notified();
+    receiver.pause_transfer(&id).unwrap();
+    tokio::task::yield_now().await;
+    assert!(!handle.is_finished());
+
+    receiver.resume_transfer(&id).unwrap();
+    entered_again.await;
+    assert_eq!(controlled.fetch_count(), 2);
+    controlled.release().notify_waiters();
+    assert_eq!(handle.await.unwrap().unwrap().bytes_received, 256);
+}
+
+#[tokio::test]
 async fn atomic_cancel_during_flight_and_pause_resume_with_drift_d10_d11_d12_d13() {
     let dir = TestDir::new("cancel-pause-drift");
     let db_path = dir.path().join("arc.redb");

@@ -162,6 +162,17 @@ impl TrackedTransfer {
         }
     }
 
+    /// Cancels the transfer and wakes anything waiting on it. No-op once finished.
+    fn mark_cancelled(&mut self) {
+        if self.state.is_terminal() {
+            return;
+        }
+        self.cancelled = true;
+        self.paused = false;
+        self.state = TransferLifecycle::Cancelled;
+        self.notify.notify_waiters();
+    }
+
     fn snapshot(&self) -> TransferSnapshot {
         let mut snap = self.estimator.snapshot(
             &self.transfer_id,
@@ -457,6 +468,7 @@ where
             guard.offers.sweep_expired(now)
         };
         for id in &expired {
+            self.forget_pending_offer(id);
             self.events.emit(CoreEvent::OfferStateChanged {
                 offer_id: *id,
                 state: OfferState::Expired.label(),
@@ -489,13 +501,8 @@ where
                     .is_ok()
                 {
                     let tid = encode_hex(&oid);
-                    if let Some(entry) = guard.transfers.get_mut(&tid)
-                        && !entry.state.is_terminal()
-                    {
-                        entry.cancelled = true;
-                        entry.paused = false;
-                        entry.state = TransferLifecycle::Cancelled;
-                        entry.notify.notify_waiters();
+                    if let Some(entry) = guard.transfers.get_mut(&tid) {
+                        entry.mark_cancelled();
                     }
                     aborted.push(oid);
                 }
@@ -504,6 +511,7 @@ where
         };
 
         for oid in &cancelled {
+            self.forget_pending_offer(oid);
             self.events.emit(CoreEvent::OfferStateChanged {
                 offer_id: *oid,
                 state: OfferState::Cancelled.label(),
@@ -525,8 +533,15 @@ where
         next: OfferState,
     ) -> Result<OfferRecord, CoreError> {
         let now = self.clock.now_unix();
-        let mut guard = self.lock_state();
-        guard.offers.transition(offer_id, next, now)
+        let result = self.lock_state().offers.transition(offer_id, next, now);
+        let finished = match &result {
+            Ok(record) => record.state.is_terminal(),
+            Err(err) => matches!(err, CoreError::OfferExpired { .. }),
+        };
+        if finished {
+            self.forget_pending_offer(offer_id);
+        }
+        result
     }
 
     fn fail_offer(&self, offer_id: &OfferId, reason: &str) {
@@ -544,55 +559,98 @@ where
         });
     }
 
-    async fn wait_if_paused(&self, transfer_id: &str) -> Result<(), CoreError> {
+    /// Waits until `ready` holds for the tracked transfer. Returns `false` if it is unknown.
+    async fn wait_for_transfer(
+        &self,
+        transfer_id: &str,
+        ready: impl Fn(&TrackedTransfer) -> bool + Send,
+    ) -> bool {
+        let Some(notify) = self
+            .lock_state()
+            .transfers
+            .get(transfer_id)
+            .map(|entry| Arc::clone(&entry.notify))
+        else {
+            return false;
+        };
         loop {
-            let notify = {
-                let guard = self.lock_state();
-                let Some(entry) = guard.transfers.get(transfer_id) else {
-                    return Ok(());
-                };
-                if entry.cancelled || entry.state == TransferLifecycle::Cancelled {
-                    return Err(CoreError::Cancelled);
+            // Register before checking so a change between the check and the await is not lost.
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.lock_state().transfers.get(transfer_id) {
+                Some(entry) if !ready(entry) => {}
+                Some(_) => return true,
+                None => return false,
+            }
+            notified.await;
+        }
+    }
+
+    async fn wait_if_paused(&self, transfer_id: &str) -> Result<(), CoreError> {
+        self.wait_for_transfer(transfer_id, |t| t.cancelled || !t.paused)
+            .await;
+        let cancelled = self
+            .lock_state()
+            .transfers
+            .get(transfer_id)
+            .is_some_and(|t| t.cancelled);
+        if cancelled {
+            Err(CoreError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Runs a download that pause and cancel can interrupt.
+    ///
+    /// Interrupting drops the download future, which stops network traffic. Resuming starts a
+    /// new one; the data plane keeps verified blocks, so only the missing part is fetched.
+    async fn run_interruptible<Fut>(
+        &self,
+        transfer_id: &str,
+        mut start: impl FnMut() -> Fut + Send,
+    ) -> Result<FetchResult, CoreError>
+    where
+        Fut: Future<Output = Result<FetchResult, CoreError>> + Send,
+    {
+        loop {
+            self.wait_if_paused(transfer_id).await?;
+            let interrupted = async {
+                if !self
+                    .wait_for_transfer(transfer_id, |t| t.cancelled || t.paused)
+                    .await
+                {
+                    std::future::pending::<()>().await;
                 }
-                if !entry.paused {
-                    return Ok(());
-                }
-                Arc::clone(&entry.notify)
             };
-            notify.notified().await;
+            tokio::select! {
+                biased;
+                () = interrupted => {}
+                result = start() => return result,
+            }
         }
     }
 
-    fn enter_verifying(&self, transfer_id: &str, bytes_transferred: u64) -> Result<(), CoreError> {
-        let now_ms = self.clock.now_unix().saturating_mul(1000);
-        let mut guard = self.lock_state();
-        if let Some(entry) = guard.transfers.get_mut(transfer_id) {
-            if entry.cancelled || entry.state == TransferLifecycle::Cancelled {
-                return Err(CoreError::Cancelled);
-            }
-            entry.state = TransferLifecycle::Verifying;
-            entry.bytes_transferred = bytes_transferred;
-            entry
-                .estimator
-                .record(bytes_transferred, entry.total_bytes, now_ms);
-        }
-        Ok(())
+    /// Marks a transfer whose files are all downloaded; it can no longer be paused or cancelled.
+    fn enter_verifying(&self, transfer_id: &str, bytes_transferred: u64) {
+        self.advance_transfer(transfer_id, TransferLifecycle::Verifying, bytes_transferred);
     }
 
-    fn commit_transfer(&self, transfer_id: &str, bytes_received: u64) -> Result<(), CoreError> {
+    fn commit_transfer(&self, transfer_id: &str, bytes_received: u64) {
+        self.advance_transfer(transfer_id, TransferLifecycle::Completed, bytes_received);
+    }
+
+    fn advance_transfer(&self, transfer_id: &str, state: TransferLifecycle, bytes: u64) {
         let now_ms = self.clock.now_unix().saturating_mul(1000);
         let mut guard = self.lock_state();
         if let Some(entry) = guard.transfers.get_mut(transfer_id) {
-            if entry.cancelled || entry.state == TransferLifecycle::Cancelled {
-                return Err(CoreError::Cancelled);
-            }
-            entry.state = TransferLifecycle::Completed;
-            entry.bytes_transferred = bytes_received;
-            entry
-                .estimator
-                .record(bytes_received, entry.total_bytes, now_ms);
+            entry.cancelled = false;
+            entry.paused = false;
+            entry.state = state;
+            entry.bytes_transferred = bytes;
+            entry.estimator.record(bytes, entry.total_bytes, now_ms);
         }
-        Ok(())
     }
 
     fn fail_transfer_state(&self, transfer_id: &str) {

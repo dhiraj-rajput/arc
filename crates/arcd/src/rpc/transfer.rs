@@ -1,5 +1,6 @@
 //! Transfer RPC handlers: doctor, send, get, recv, verify, history, pause and resume.
 
+use super::core_error_response;
 use super::{
     Arc, Clock, DISPLAY_WIDTH_CAP, DaemonContext, DoctorCheck, DoctorCheckStatus, DoctorParams,
     DoctorResult, EventSink, GetParams, GetResult, HistoryEntry, HistoryParams, HistoryRecord,
@@ -117,7 +118,7 @@ pub(super) async fn handle_send(
                 );
             }
 
-            record_send_history(ctx, &outcome, &paths, parsed.to.as_deref(), now);
+            record_send_history(ctx, &outcome, &paths, now);
 
             let state = match outcome.state {
                 SendOutcomeState::Completed => SendState::Completed,
@@ -147,44 +148,24 @@ pub(super) async fn handle_send(
             {
                 return ok_response(id, queued);
             }
-            err_response(Some(id), RPC_INTERNAL_ERROR, &err.to_string())
+            core_error_response(id, &err)
         }
     }
 }
 
+/// Records ticket shares. Offers to a peer are recorded by the engine once the peer answers.
 pub(super) fn record_send_history(
     ctx: &DaemonContext,
     outcome: &arc_core::SendOutcome,
     paths: &[PathBuf],
-    to_peer: Option<&str>,
     now_unix: u64,
 ) {
-    let (root_hash, total_bytes, file_name, peer_ref) = if let Some(ticket_str) = &outcome.ticket
-        && let Ok(ticket) = Ticket::decode(ticket_str, now_unix)
-    {
-        (
-            ticket.root_hash,
-            ticket.total_bytes,
-            sanitize_display(&ticket.file_name, DISPLAY_WIDTH_CAP),
-            format!("send:{ticket_str}"),
-        )
-    } else {
-        let total = ctx
-            .engine
-            .transfer_snapshot(&outcome.transfer_id)
-            .map_or(0, |s| s.total_bytes);
-        let name = paths
-            .first()
-            .and_then(|p| p.file_name())
-            .map_or_else(|| "share".to_owned(), |n| n.to_string_lossy().into_owned());
-        (
-            [0u8; 32],
-            total,
-            sanitize_display(&name, DISPLAY_WIDTH_CAP),
-            format!("send:{}", to_peer.unwrap_or("peer")),
-        )
+    let Some(ticket_str) = &outcome.ticket else {
+        return;
     };
-
+    let Ok(ticket) = Ticket::decode(ticket_str, now_unix) else {
+        return;
+    };
     let status = match outcome.state {
         SendOutcomeState::Declined => HistoryStatus::Failed,
         SendOutcomeState::Completed | SendOutcomeState::Queued => HistoryStatus::Completed,
@@ -192,11 +173,11 @@ pub(super) fn record_send_history(
 
     let record = HistoryRecord {
         transfer_id: outcome.transfer_id.clone(),
-        peer_id: peer_ref,
-        file_name,
+        peer_id: format!("send:{ticket_str}"),
+        file_name: sanitize_display(&ticket.file_name, DISPLAY_WIDTH_CAP),
         dest_path: paths.first().cloned().unwrap_or_default(),
-        total_bytes,
-        root_hash,
+        total_bytes: ticket.total_bytes,
+        root_hash: ticket.root_hash,
         status,
         completed_at_unix: now_unix,
         error_reason: None,
@@ -308,7 +289,7 @@ pub(super) async fn handle_get(
                 },
             )
         }
-        Err(err) => err_response(Some(id), RPC_INTERNAL_ERROR, &err.to_string()),
+        Err(err) => core_error_response(id, &err),
     }
 }
 
@@ -410,7 +391,7 @@ pub(super) async fn handle_verify(
                 message: sanitize_json_text(&outcome.message, MAX_RPC_ERROR_WIDTH),
             },
         ),
-        Ok(Err(err)) => err_response(Some(id), RPC_INTERNAL_ERROR, &err.to_string()),
+        Ok(Err(err)) => core_error_response(id, &err),
         Err(join_err) => err_response(
             Some(id),
             RPC_INTERNAL_ERROR,
@@ -483,6 +464,37 @@ pub(super) fn history_record_to_entry(rec: HistoryRecord) -> HistoryEntry {
     }
 }
 
+pub(super) async fn handle_cancel(
+    ctx: &DaemonContext,
+    id: JsonRpcId,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    let parsed: TransferControlParams = match serde_json::from_value(params) {
+        Ok(p) => p,
+        Err(err) => {
+            return err_response(
+                Some(id),
+                RPC_INVALID_PARAMS,
+                &format!("invalid cancel params: {err}"),
+            );
+        }
+    };
+    if parsed.transfer_id.trim().is_empty() {
+        return err_response(Some(id), RPC_INVALID_PARAMS, "transferId must not be empty");
+    }
+
+    match ctx.engine.cancel(parsed.transfer_id.trim()).await {
+        Ok(snap) => ok_response(
+            id,
+            TransferControlResult {
+                transfer_id: snap.transfer_id,
+                state: snap.state,
+            },
+        ),
+        Err(err) => core_error_response(id, &err),
+    }
+}
+
 pub(super) fn handle_pause(
     ctx: &DaemonContext,
     id: JsonRpcId,
@@ -510,7 +522,7 @@ pub(super) fn handle_pause(
                 state: snap.state,
             },
         ),
-        Err(err) => err_response(Some(id), RPC_INTERNAL_ERROR, &err.to_string()),
+        Err(err) => core_error_response(id, &err),
     }
 }
 
@@ -541,7 +553,7 @@ pub(super) fn handle_resume(
                 state: snap.state,
             },
         ),
-        Err(err) => err_response(Some(id), RPC_INTERNAL_ERROR, &err.to_string()),
+        Err(err) => core_error_response(id, &err),
     }
 }
 
@@ -639,7 +651,6 @@ pub async fn accept_offer_and_quarantine(
         .engine
         .accept_offer(offer_id, selection, &out_dir)
         .await?;
-    let _ = ctx.store.remove_pending_offer(&offer_id);
     ctx.record_completed_transfer();
 
     let (origin_label, default_ft) = match peer {

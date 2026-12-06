@@ -1,6 +1,7 @@
 //! Crash-safe atomic receiver file writer.
 
 use super::{File, OpenOptions, Path, PathBuf, SafetyError, Write, fs, io, resolve_collision};
+use crate::space::is_dir_read_only;
 
 /// Crash-safe, hash-verified receiver file writer using `.arc-tmp/<hex>.partial`.
 #[derive(Debug)]
@@ -43,7 +44,7 @@ impl AtomicReceiverFile {
                 dest_dir.display()
             )));
         }
-        if dir_meta.permissions().readonly() {
+        if is_dir_read_only(&dir_meta) {
             return Err(SafetyError::DestinationReadOnly {
                 path: dest_dir.to_path_buf(),
             });
@@ -78,7 +79,7 @@ impl AtomicReceiverFile {
                         tmp_dir.display()
                     )));
                 }
-                if meta.permissions().readonly() {
+                if is_dir_read_only(&meta) {
                     return Err(SafetyError::DestinationReadOnly { path: tmp_dir });
                 }
             }

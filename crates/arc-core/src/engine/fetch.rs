@@ -148,7 +148,7 @@ where
         Ok(())
     }
 
-    pub(super) async fn finalize_fetched_transfer(
+    pub(super) fn finalize_fetched_transfer(
         &self,
         meta: &FetchMeta,
         fetched: FetchResult,
@@ -156,15 +156,8 @@ where
         emit_verify_progress: bool,
         offer_id: Option<OfferId>,
     ) -> Result<GetOutcome, CoreError> {
-        if let Err(err) = self.wait_if_paused(&meta.transfer_id).await {
-            self.record_cancelled_history(meta, offer_id);
-            return Err(err);
-        }
-
-        if let Err(err) = self.enter_verifying(&meta.transfer_id, fetched.bytes_received) {
-            self.record_cancelled_history(meta, offer_id);
-            return Err(err);
-        }
+        // The files are already on disk here, so a late pause or cancel no longer applies.
+        self.enter_verifying(&meta.transfer_id, fetched.bytes_received);
 
         if let Some(oid) = offer_id {
             self.transition_offer(&oid, OfferState::Verifying)?;
@@ -180,10 +173,7 @@ where
 
         self.verify_fetched_payload(meta, &fetched, check_size, offer_id)?;
 
-        if let Err(err) = self.commit_transfer(&meta.transfer_id, fetched.bytes_received) {
-            self.record_cancelled_history(meta, None);
-            return Err(err);
-        }
+        self.commit_transfer(&meta.transfer_id, fetched.bytes_received);
 
         if let Some(oid) = offer_id {
             self.transition_offer(&oid, OfferState::Complete)?;
@@ -240,12 +230,16 @@ where
             total_bytes: meta.expected_bytes,
         });
 
-        let fetched = match self
-            .data_plane
-            .fetch_by_ticket(ticket, out_dir.to_path_buf())
-            .await
-        {
+        let fetch = || {
+            self.data_plane
+                .fetch_by_ticket(ticket.clone(), out_dir.to_path_buf())
+        };
+        let fetched = match self.run_interruptible(&transfer_id, fetch).await {
             Ok(res) => res,
+            Err(CoreError::Cancelled) => {
+                self.record_cancelled_history(&meta, None);
+                return Err(CoreError::Cancelled);
+            }
             Err(err) => {
                 let reason = sanitize_display(&err.to_string(), DISPLAY_WIDTH_CAP);
                 self.fail_transfer_state(&transfer_id);
@@ -259,7 +253,6 @@ where
         };
 
         self.finalize_fetched_transfer(&meta, fetched, true, true, None)
-            .await
     }
 }
 

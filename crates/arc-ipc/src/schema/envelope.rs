@@ -22,6 +22,19 @@ pub const RPC_INTERNAL_ERROR: i32 = -32603;
 /// Arc IPC Version Mismatch error code (`I03`).
 pub const RPC_VERSION_MISMATCH: i32 = -32001;
 
+/// The receiver declined the offer.
+pub const RPC_DECLINED: i32 = 3;
+/// The peer could not be reached.
+pub const RPC_UNREACHABLE: i32 = 4;
+/// Received data failed size or hash verification.
+pub const RPC_INTEGRITY: i32 = 5;
+/// The transfer was cancelled.
+pub const RPC_CANCELLED: i32 = 6;
+/// Not enough disk space at the destination.
+pub const RPC_DISK_FULL: i32 = 7;
+/// The destination cannot be written.
+pub const RPC_PERMISSION: i32 = 8;
+
 /// JSON-RPC 2.0 request/response identifier (`string | number`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(untagged)]

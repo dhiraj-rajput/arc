@@ -13,11 +13,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use arc_core::{ArcEngine, Clock, Fs, PolicyDecision, RealFs, SystemClock, encode_hex};
+use arc_core::{
+    ArcEngine, Clock, Fs, OfferAction, PolicyDecision, RealFs, SystemClock, encode_hex,
+};
 use arc_ipc::{InstanceLock, LocalIpcListener, resolve_ipc_endpoint};
 use arc_notify::{DesktopNotifier, NotificationPayload, NotificationRouter, TerminalBellNotifier};
 use arc_proto::{OfferReplyKind, WireMessage};
-use arc_storage::{ArcStore, PersistedPendingOffer, janitor_clean_tmp};
+use arc_storage::{ArcStore, janitor_clean_tmp};
 use arc_transport_iroh::{IrohConfig, IrohTransport, MdnsMode, NetworkMode};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -180,6 +182,11 @@ pub async fn start_daemon_with_store(
         )
         .with_store(Arc::clone(&store)),
     );
+    match engine.restore_pending_offers() {
+        Ok(0) => {}
+        Ok(restored) => info!(restored, "restored pending offers"),
+        Err(err) => warn!(error = %err, "failed restoring pending offers"),
+    }
 
     let notifier = Arc::new(NotificationRouter::new(vec![
         Arc::new(DesktopNotifier::new()),
@@ -383,19 +390,27 @@ async fn send_offer_decline(
     let _ = ctx.transport.send_wire_direct(from, reply).await;
 }
 
-fn accept_engine_offer(
+/// Queues the offer in the engine. A repeat of another pending or recently declined offer is
+/// declined so its sender is not left waiting; a redelivery of the same offer is ignored.
+async fn accept_engine_offer(
     ctx: &Arc<DaemonContext>,
     from: arc_core::EndpointId,
     summary: &arc_proto::OfferSummary,
 ) -> bool {
-    if let Err(err) = ctx
-        .engine
-        .handle_wire_message(from, WireMessage::Offer(summary.clone()))
-    {
-        warn!(error = %err, "rejected inbound offer");
-        return false;
+    match ctx.engine.receive_offer(from, summary.clone()) {
+        Ok(OfferAction::Pending(_)) => true,
+        Ok(OfferAction::IgnoredDuplicate) => {
+            if ctx.engine.get_offer(&summary.offer_id).is_none() {
+                let reason = "the same content is already pending or was recently declined";
+                send_offer_decline(ctx, from, summary.offer_id, reason.to_owned()).await;
+            }
+            false
+        }
+        Err(err) => {
+            warn!(error = %err, "rejected inbound offer");
+            false
+        }
     }
-    true
 }
 
 async fn handle_inbound_offer(
@@ -442,11 +457,15 @@ async fn handle_inbound_offer(
             let payload =
                 NotificationPayload::transfer_failed(&encode_hex(&summary.offer_id), &msg);
             let _ = ctx.notifier.dispatch(&payload).await;
+            send_offer_decline(ctx, from, summary.offer_id, msg).await;
         }
         PolicyDecision::AutoAccept {
             dest_dir,
             fully_trusted: auto_ft,
-        } if accept_engine_offer(ctx, from, summary) => {
+        } => {
+            if !accept_engine_offer(ctx, from, summary).await {
+                return;
+            }
             let out = dest_dir.map_or(dl_dir, PathBuf::from);
             let offer_id = summary.offer_id;
             let auto_ctx = Arc::clone(ctx);
@@ -458,11 +477,13 @@ async fn handle_inbound_offer(
                 }
             });
         }
-        PolicyDecision::QueueSilent if accept_engine_offer(ctx, from, summary) => {
-            persist_inbound_offer(&ctx.store, from, summary, "queued", now_unix);
+        PolicyDecision::QueueSilent => {
+            accept_engine_offer(ctx, from, summary).await;
         }
-        PolicyDecision::PendingNotify if accept_engine_offer(ctx, from, summary) => {
-            persist_inbound_offer(&ctx.store, from, summary, "pending", now_unix);
+        PolicyDecision::PendingNotify => {
+            if !accept_engine_offer(ctx, from, summary).await {
+                return;
+            }
             if let Some(rec) = ctx.engine.get_offer(&summary.offer_id) {
                 ctx.engine
                     .events()
@@ -478,34 +499,6 @@ async fn handle_inbound_offer(
             );
             let _ = ctx.notifier.dispatch(&payload).await;
         }
-        PolicyDecision::AutoAccept { .. }
-        | PolicyDecision::QueueSilent
-        | PolicyDecision::PendingNotify => {}
-    }
-}
-
-fn persist_inbound_offer(
-    store: &ArcStore,
-    from: arc_core::EndpointId,
-    summary: &arc_proto::OfferSummary,
-    state: &str,
-    now_unix: u64,
-) {
-    let rec = PersistedPendingOffer {
-        offer_id: summary.offer_id,
-        from_endpoint: from,
-        from_identity: None,
-        root_hash: summary.root_hash,
-        file_count: summary.file_count,
-        total_bytes: summary.total_bytes,
-        top_names: summary.top_names.clone(),
-        note: summary.note.clone(),
-        state: state.to_owned(),
-        created_at_unix: now_unix,
-        expires_at_unix: summary.expires_at_unix,
-    };
-    if let Err(err) = store.upsert_pending_offer(&rec) {
-        warn!(error = %err, "failed persisting pending offer");
     }
 }
 
@@ -522,6 +515,7 @@ fn spawn_outbox_pump(ctx: &Arc<DaemonContext>, shutdown_notify: &Arc<Notify>) ->
             }
             tokio::select! {
                 _ = interval.tick() => {
+                    outbox_ctx.engine.sweep_expired();
                     let now_unix = SystemClock.now_unix();
                     let due = outbox_ctx.identity.due_outbox_items(now_unix);
                     for item in due {

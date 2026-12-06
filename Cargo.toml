@@ -35,6 +35,7 @@ missing_errors_doc = "allow"
 module_name_repetitions = "allow"
 
 [workspace.dependencies]
+fs4 = "0.13"
 arc-proto = { path = "crates/arc-proto" }
 arc-safety = { path = "crates/arc-safety" }
 arc-storage = { path = "crates/arc-storage" }

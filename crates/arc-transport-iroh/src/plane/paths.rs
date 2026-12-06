@@ -5,7 +5,8 @@ use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
 
 use arc_safety::{
-    MAX_COMPONENT_BYTES, SafetyError, sanitize_component, sanitize_display, sanitize_rel_path,
+    MAX_COMPONENT_BYTES, SafetyError, is_dir_read_only, sanitize_component, sanitize_display,
+    sanitize_rel_path,
 };
 use iroh_blobs::Hash;
 
@@ -132,7 +133,7 @@ pub(super) fn ensure_abs_dir(dir: &Path) -> Result<PathBuf, TransportError> {
             reason: "output path is not a directory".to_owned(),
         });
     }
-    if meta.permissions().readonly() {
+    if is_dir_read_only(&meta) {
         return Err(TransportError::Safety(SafetyError::DestinationReadOnly {
             path: dir.to_path_buf(),
         }));
@@ -150,12 +151,12 @@ pub(super) fn resolve_abs_path(path: &Path) -> Result<PathBuf, TransportError> {
 
 pub(super) fn check_writable_space(dir: &Path) -> Result<u64, SafetyError> {
     let meta = fs::symlink_metadata(dir)?;
-    if meta.permissions().readonly() {
+    if is_dir_read_only(&meta) {
         return Err(SafetyError::DestinationReadOnly {
             path: dir.to_path_buf(),
         });
     }
-    Ok(u64::MAX)
+    arc_safety::available_space(dir)
 }
 
 pub(super) fn rel_path_to_unix_string(rel: &Path) -> String {

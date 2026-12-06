@@ -35,61 +35,45 @@ export function colorize(text: string, code: string, useColor: boolean): string 
   return `\x1b[${code}m${text}\x1b[0m`;
 }
 
-function mapErrorToExitCode(err: unknown): ExitCode {
-  if (err instanceof IpcError) {
-    if (err.details.rpcCode !== undefined) {
-      switch (err.details.rpcCode) {
-        case 3:
-          return EXIT_CODES.DECLINED;
-        case 4:
-          return EXIT_CODES.UNREACHABLE;
-        case 5:
-          return EXIT_CODES.INTEGRITY;
-        case 6:
-          return EXIT_CODES.CANCELLED;
-        case 7:
-          return EXIT_CODES.DISK_FULL;
-        case 8:
-          return EXIT_CODES.PERMISSION;
-        default:
-          break;
-      }
-    }
-    if (err.code === "CONNECTION_FAILED") {
-      return EXIT_CODES.UNREACHABLE;
-    }
-    if (err.details.causeCode === "ENOSPC") {
-      return EXIT_CODES.DISK_FULL;
-    }
-    if (err.details.causeCode === "EACCES" || err.details.causeCode === "EPERM") {
-      return EXIT_CODES.PERMISSION;
-    }
-  }
+/** Application error codes sent by the daemon (`arc-ipc` `RPC_*` constants). */
+const RPC_EXIT_CODES: Readonly<Record<number, ExitCode>> = {
+  3: EXIT_CODES.DECLINED,
+  4: EXIT_CODES.UNREACHABLE,
+  5: EXIT_CODES.INTEGRITY,
+  6: EXIT_CODES.CANCELLED,
+  7: EXIT_CODES.DISK_FULL,
+  8: EXIT_CODES.PERMISSION,
+};
 
-  if (err instanceof UsageError) {
-    return EXIT_CODES.USAGE;
+function mapIpcError(err: IpcError): ExitCode {
+  const { rpcCode, causeCode } = err.details;
+  if (rpcCode !== undefined) {
+    return RPC_EXIT_CODES[rpcCode] ?? EXIT_CODES.GENERIC;
   }
-
-  const msg = err instanceof Error ? err.message : String(err);
-  if (/declined/i.test(msg)) {
-    return EXIT_CODES.DECLINED;
-  }
-  if (/unreachable|offline|econnrefused/i.test(msg)) {
+  if (err.code === "CONNECTION_FAILED") {
     return EXIT_CODES.UNREACHABLE;
   }
-  if (/integrity|hash mismatch|corrupt/i.test(msg)) {
-    return EXIT_CODES.INTEGRITY;
-  }
-  if (/cancel/i.test(msg)) {
-    return EXIT_CODES.CANCELLED;
-  }
-  if (/disk full|no space|enospc/i.test(msg)) {
+  return mapSystemCode(causeCode);
+}
+
+function mapSystemCode(code: string | undefined): ExitCode {
+  if (code === "ENOSPC") {
     return EXIT_CODES.DISK_FULL;
   }
-  if (/permission|eacces|eperm/i.test(msg)) {
+  if (code === "EACCES" || code === "EPERM") {
     return EXIT_CODES.PERMISSION;
   }
   return EXIT_CODES.GENERIC;
+}
+
+function mapErrorToExitCode(err: unknown): ExitCode {
+  if (err instanceof IpcError) {
+    return mapIpcError(err);
+  }
+  if (err instanceof UsageError) {
+    return EXIT_CODES.USAGE;
+  }
+  return mapSystemCode((err as NodeJS.ErrnoException | undefined)?.code);
 }
 
 export function emitUsageError(
