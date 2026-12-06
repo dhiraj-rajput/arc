@@ -2,10 +2,10 @@
 
 use super::{
     ArcEngine, Clock, CoreError, CoreEvent, DISPLAY_WIDTH_CAP, DataPlane, EventSink, Fs,
-    HistoryRecord, HistoryStatus, Path, PathBuf, RootHash, TrackedTransfer, TransferLifecycle,
-    TransferSnapshot, Transport, VerifyOutcome, copy_or_reflink, encode_hex, hash_file_blake3,
-    resolve_collision, sanitize_component, sanitize_display, sanitize_rel_path, snapshot_file,
-    verify_unchanged,
+    HistoryFile, HistoryRecord, HistoryStatus, Path, PathBuf, RootHash, TrackedTransfer,
+    TransferLifecycle, TransferSnapshot, Transport, VerifyOutcome, copy_or_reflink, encode_hex,
+    hash_file_blake3, resolve_collision, sanitize_component, sanitize_display, sanitize_rel_path,
+    snapshot_file, verify_unchanged,
 };
 
 impl<T, D, C, F, E> ArcEngine<T, D, C, F, E>
@@ -237,17 +237,19 @@ where
         };
 
         let matches = store.find_history_by_hash(root_hash)?;
-        for rec in matches {
-            if rec.status != HistoryStatus::Completed {
-                continue;
-            }
-            let Ok(meta) = std::fs::symlink_metadata(&rec.dest_path) else {
+        for (rec, file) in matches
+            .iter()
+            .filter(|rec| rec.status == HistoryStatus::Completed)
+            .flat_map(|rec| rec.file_entries().into_iter().map(move |f| (rec, f)))
+            .filter(|(_, file)| file.blake3 == root_hash)
+        {
+            let Ok(meta) = std::fs::symlink_metadata(&file.path) else {
                 continue;
             };
-            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != rec.total_bytes {
+            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != file.size {
                 continue;
             }
-            let Ok((actual_hash, _)) = hash_file_blake3(&rec.dest_path) else {
+            let Ok((actual_hash, _)) = hash_file_blake3(&file.path) else {
                 continue;
             };
             if actual_hash != root_hash {
@@ -262,14 +264,15 @@ where
             if let Some(parent) = dest_path.parent() {
                 std::fs::create_dir_all(parent).map_err(arc_safety::SafetyError::from)?;
             }
-            copy_or_reflink(&rec.dest_path, &dest_path)?;
+            copy_or_reflink(&file.path, &dest_path)?;
             return Ok(Some(dest_path));
         }
 
         Ok(None)
     }
 
-    /// Verifies a previously received file against recorded history using BLAKE3 (`arc verify`).
+    /// Verifies a previously received file or folder against recorded history using BLAKE3
+    /// (`arc verify`).
     pub fn verify_received_file(&self, path: &Path) -> Result<VerifyOutcome, CoreError> {
         let store = self
             .store
@@ -292,6 +295,39 @@ where
                 },
             ));
         }
+
+        let history = store.list_history(usize::MAX)?;
+        let canonical = std::fs::canonicalize(path).ok();
+        let candidates = [Some(path), canonical.as_deref()];
+        let completed = || {
+            history
+                .iter()
+                .filter(|r| r.status == HistoryStatus::Completed)
+        };
+
+        if meta.is_dir() {
+            // The newest transfer that published anything below this folder.
+            let files = candidates
+                .iter()
+                .flatten()
+                .find_map(|dir| {
+                    completed().find_map(|rec| {
+                        let below: Vec<_> = rec
+                            .file_entries()
+                            .into_iter()
+                            .filter(|f| f.path.starts_with(dir))
+                            .collect();
+                        (!below.is_empty()).then_some(below)
+                    })
+                })
+                .ok_or_else(|| {
+                    CoreError::Safety(arc_safety::SafetyError::InvalidPath(format!(
+                        "no completed transfer history found for {}",
+                        path.display()
+                    )))
+                })?;
+            return Ok(verify_folder(path, &files));
+        }
         if !meta.is_file() {
             return Err(CoreError::Safety(arc_safety::SafetyError::InvalidPath(
                 format!("target is not a regular file: {}", path.display()),
@@ -300,18 +336,11 @@ where
 
         let (actual_hash, bytes) = hash_file_blake3(path)?;
         let actual_hex = encode_hex(&actual_hash);
+        let expected = candidates.iter().flatten().find_map(|target| {
+            completed().find_map(|rec| rec.file_entries().into_iter().find(|f| f.path == *target))
+        });
 
-        let mut records = store.find_history_by_path(path)?;
-        if records.is_empty()
-            && let Ok(canon) = std::fs::canonicalize(path)
-        {
-            records = store.find_history_by_path(&canon)?;
-        }
-
-        let Some(rec) = records
-            .into_iter()
-            .find(|r| r.status == HistoryStatus::Completed)
-        else {
+        let Some(file) = expected else {
             return Ok(VerifyOutcome {
                 path: path.to_path_buf(),
                 ok: false,
@@ -325,14 +354,13 @@ where
             });
         };
 
-        let expected_hex = encode_hex(&rec.root_hash);
-        let ok = actual_hash == rec.root_hash && bytes == rec.total_bytes;
+        let ok = actual_hash == file.blake3 && bytes == file.size;
         let message = if ok {
             "BLAKE3 checksum verified".to_owned()
-        } else if bytes != rec.total_bytes {
+        } else if bytes != file.size {
             format!(
                 "integrity check failed: size mismatch (expected {} bytes, got {} bytes)",
-                rec.total_bytes, bytes
+                file.size, bytes
             )
         } else {
             "integrity check failed: BLAKE3 hash mismatch (file modified or corrupted)".to_owned()
@@ -341,7 +369,7 @@ where
         Ok(VerifyOutcome {
             path: path.to_path_buf(),
             ok,
-            expected_hash: expected_hex,
+            expected_hash: encode_hex(&file.blake3),
             actual_hash: actual_hex,
             bytes,
             message,
@@ -354,5 +382,38 @@ where
             return Ok(Vec::new());
         };
         Ok(store.list_history(limit)?)
+    }
+}
+
+fn verify_folder(path: &Path, files: &[HistoryFile]) -> VerifyOutcome {
+    let mut bytes: u64 = 0;
+    let failed: Vec<&HistoryFile> = files
+        .iter()
+        .filter(|file| match hash_file_blake3(&file.path) {
+            Ok((hash, len)) => {
+                bytes = bytes.saturating_add(len);
+                hash != file.blake3 || len != file.size
+            }
+            Err(_) => true,
+        })
+        .collect();
+    let message = failed.first().map_or_else(
+        || format!("BLAKE3 checksum verified for {} file(s)", files.len()),
+        |first| {
+            format!(
+                "integrity check failed for {} of {} file(s), first: {}",
+                failed.len(),
+                files.len(),
+                sanitize_display(&first.path.to_string_lossy(), DISPLAY_WIDTH_CAP)
+            )
+        },
+    );
+    VerifyOutcome {
+        path: path.to_path_buf(),
+        ok: failed.is_empty(),
+        expected_hash: String::new(),
+        actual_hash: String::new(),
+        bytes,
+        message,
     }
 }

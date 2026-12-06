@@ -63,6 +63,7 @@ fn sample_history(
         status: HistoryStatus::Completed,
         completed_at_unix,
         error_reason: None,
+        files: Vec::new(),
     }
 }
 

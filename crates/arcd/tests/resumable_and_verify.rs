@@ -396,6 +396,7 @@ fn seed_store_for_reconcile_and_janitor(data_dir: &Path, dl_dir: &Path) -> Seede
                     status: HistoryStatus::Completed,
                     completed_at_unix: ts,
                     error_reason: None,
+                    files: Vec::new(),
                 },
                 ts,
             )

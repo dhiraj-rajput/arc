@@ -7,6 +7,7 @@ use std::pin::Pin;
 
 use arc_proto::{OfferSummary, Ticket, WireMessage};
 use arc_safety::{ScannedFile, scan_sender_path};
+use arc_storage::HistoryFile;
 
 use crate::error::CoreError;
 
@@ -68,6 +69,8 @@ pub struct FetchResult {
     pub files_received: u64,
     /// Total bytes written.
     pub bytes_received: u64,
+    /// Final on-disk location and digest of every file written.
+    pub files: Vec<HistoryFile>,
 }
 
 /// Sanitized lifecycle events emitted by [`crate::ArcEngine`] to an [`EventSink`].

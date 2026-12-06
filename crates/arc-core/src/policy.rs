@@ -214,7 +214,11 @@ pub fn evaluate_offer_policy(
     } else if let Some(rule) = &input.trust.auto_accept {
         // 3. Per-contact AutoAccept rule: over size cap falls back to Ask/PendingNotify (H12).
         let under_size_cap = rule.max_bytes == 0 || input.summary.total_bytes <= rule.max_bytes;
-        let ext_ok = extensions_allowed(&input.summary.top_names, &rule.allowed_extensions);
+        let ext_ok = extensions_allowed(
+            &input.summary.top_names,
+            input.summary.file_count,
+            &rule.allowed_extensions,
+        );
         if under_size_cap && ext_ok {
             let headroom = input.summary.total_bytes / 20;
             let required = input.summary.total_bytes.saturating_add(headroom);
@@ -256,9 +260,13 @@ pub fn evaluate_offer_policy(
     PolicyDecision::PendingNotify
 }
 
-fn extensions_allowed(top_names: &[String], allowed: &[String]) -> bool {
+/// An allow-list can only vouch for an offer whose preview names every file.
+fn extensions_allowed(top_names: &[String], file_count: u64, allowed: &[String]) -> bool {
     if allowed.is_empty() {
         return true;
+    }
+    if u64::try_from(top_names.len()).unwrap_or(0) < file_count {
+        return false;
     }
     top_names.iter().all(|name| {
         let Some((_, ext)) = name.rsplit_once('.') else {

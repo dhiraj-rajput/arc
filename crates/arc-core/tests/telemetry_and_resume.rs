@@ -493,6 +493,7 @@ async fn local_dedup_and_verify_intact_vs_tampered_and_history_d18() {
                 status: HistoryStatus::Completed,
                 completed_at_unix: 10_005,
                 error_reason: None,
+                files: Vec::new(),
             },
             10_005,
         )

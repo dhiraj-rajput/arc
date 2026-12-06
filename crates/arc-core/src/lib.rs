@@ -10,7 +10,7 @@ pub mod state;
 pub mod telemetry;
 pub mod traits;
 
-pub use arc_storage::{ArcStore, HistoryRecord, HistoryStatus};
+pub use arc_storage::{ArcStore, HistoryFile, HistoryRecord, HistoryStatus};
 pub use engine::{
     ArcEngine, DISPLAY_WIDTH_CAP, GetOutcome, OfferAction, SendOutcome, SendOutcomeState,
     VerifyOutcome, parse_endpoint_id,

@@ -10,7 +10,7 @@ pub mod store;
 pub use bitfield::RangeBitfield;
 pub use error::StorageError;
 pub use models::{
-    ConfigRecord, ContactBlobEntry, HashCacheEntry, HistoryRecord, HistoryStatus,
+    ConfigRecord, ContactBlobEntry, HashCacheEntry, HistoryFile, HistoryRecord, HistoryStatus,
     PersistedOutboxOffer, PersistedPendingOffer, ReconcileReport, ResumeRecord,
 };
 pub use schema::{

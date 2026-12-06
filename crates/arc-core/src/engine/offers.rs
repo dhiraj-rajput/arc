@@ -153,7 +153,7 @@ where
             transfer_id: transfer_id.clone(),
             expected_hash: record.summary.root_hash,
             expected_bytes: record.summary.total_bytes,
-            peer_hex: encode_hex(&record.peer),
+            peer_hex: format!("recv:{}", encode_hex(&record.peer)),
             file_name,
             intended_dest: out_dir.join(&dest_rel),
             rel_path: dest_rel,

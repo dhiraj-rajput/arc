@@ -83,6 +83,37 @@ pub struct HistoryRecord {
     pub completed_at_unix: u64,
     /// Optional sanitized failure or cancellation reason.
     pub error_reason: Option<String>,
+    /// Every file published by this transfer (empty for sends and single-file legacy records).
+    #[serde(default)]
+    pub files: Vec<HistoryFile>,
+}
+
+impl HistoryRecord {
+    /// Published files with their expected digests; a record without an explicit list
+    /// describes exactly one file at `dest_path`.
+    #[must_use]
+    pub fn file_entries(&self) -> Vec<HistoryFile> {
+        if self.files.is_empty() {
+            vec![HistoryFile {
+                path: self.dest_path.clone(),
+                size: self.total_bytes,
+                blake3: self.root_hash,
+            }]
+        } else {
+            self.files.clone()
+        }
+    }
+}
+
+/// One published file inside a transfer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryFile {
+    /// Final path on disk (after collision renaming).
+    pub path: PathBuf,
+    /// Byte length.
+    pub size: u64,
+    /// BLAKE3 digest of the file contents.
+    pub blake3: [u8; 32],
 }
 
 /// Cached BLAKE3 digest keyed by `(path, size, mtime_ns, inode)`.

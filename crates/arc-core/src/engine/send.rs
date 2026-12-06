@@ -34,6 +34,7 @@ where
         let mut scanned: Vec<ScannedFile> = Vec::new();
         for p in paths {
             let mut entries = self.fs.scan_path(p)?;
+            keep_folder_name(p, &mut entries);
             scanned.append(&mut entries);
         }
         if !scanned.iter().any(|entry| !entry.is_dir) {
@@ -44,7 +45,10 @@ where
             .iter()
             .filter(|e| !e.is_dir)
             .take(MAX_TOP_NAMES)
-            .map(|e| sanitize_display(&e.rel_path.to_string_lossy(), DISPLAY_WIDTH_CAP))
+            .map(|e| {
+                let shown = e.rel_path.to_string_lossy().replace('\\', "/");
+                sanitize_display(&shown, DISPLAY_WIDTH_CAP)
+            })
             .collect();
         let sanitized_note = note.map(sanitize_note);
 
@@ -182,5 +186,19 @@ where
             ticket: Some(encoded),
             state: SendOutcomeState::Queued,
         })
+    }
+}
+
+/// Scan results are relative to the scanned root. When that root is a directory, prefix its
+/// name so the receiver gets the folder back instead of its loose contents.
+fn keep_folder_name(root: &Path, entries: &mut [ScannedFile]) {
+    if entries.iter().all(|e| e.abs_path == root) {
+        return;
+    }
+    let Some(name) = root.file_name() else {
+        return;
+    };
+    for entry in entries {
+        entry.rel_path = Path::new(name).join(&entry.rel_path);
     }
 }

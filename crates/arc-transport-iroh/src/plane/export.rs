@@ -1,108 +1,139 @@
-//! Collection export, local dedup, partial recovery and staged publishing.
+//! Collection export, local dedup and partial-file recovery.
 
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use arc_safety::{ResumableReceiverFile, SafetyError, copy_or_reflink, resolve_collision};
+use arc_storage::{ArcStore, HistoryFile, HistoryRecord, HistoryStatus};
+use iroh_blobs::{
+    Hash, HashAndFormat,
+    api::{
+        blobs::{BlobStatus, ExportOptions},
+        proto::ExportMode,
+    },
+    format::collection::Collection,
+};
+use tracing::{debug, warn};
+
+use super::TempFileCleanup;
+use super::download::download_capped;
+use super::fetch::FetchContext;
 use super::paths::{
     check_writable_space, ensure_safe_dir_tree, hash_regular_file, prepare_export_staging_path,
     sanitize_safe_rel_path,
 };
-use super::{
-    ArcStore, AtomicReceiverFile, Collection, ExportMode, ExportOptions, FetchContext, File, Hash,
-    HashAndFormat, HistoryStatus, Path, PathBuf, ResumableReceiverFile, SafetyError, Shuffled,
-    TempFileCleanup, TransportError, copy_or_reflink, debug, fs, io, resolve_collision, warn,
-};
+use super::publish::{lock_content, publish_staged_file};
+use crate::error::TransportError;
 
+/// Exports one verified blob from the receive store to `target`, returning its size.
+pub(super) async fn export_blob(
+    ctx: &FetchContext<'_>,
+    hash: Hash,
+    target: &Path,
+) -> Result<u64, TransportError> {
+    ctx.recv_store
+        .blobs()
+        .export_with_opts(ExportOptions {
+            hash,
+            mode: ExportMode::Copy,
+            target: target.to_path_buf(),
+        })
+        .finish()
+        .await
+        .map_err(|e| TransportError::Blobs(format!("export failed: {e}")))
+}
+
+/// Size of a completely downloaded blob in the receive store.
+pub(super) async fn blob_size(ctx: &FetchContext<'_>, hash: Hash) -> Result<u64, TransportError> {
+    match ctx.recv_store.blobs().status(hash).await {
+        Ok(BlobStatus::Complete { size }) => Ok(size),
+        Ok(_) => Err(TransportError::Blobs(format!("blob {hash} is incomplete"))),
+        Err(e) => Err(TransportError::Blobs(format!("blob status failed: {e}"))),
+    }
+}
+
+/// Writes every selected collection entry below `abs_out_dir`.
 pub(super) async fn export_collection(
     ctx: &FetchContext<'_>,
     peer_id: iroh::EndpointId,
     collection: &Collection,
     selection: Option<&[usize]>,
     abs_out_dir: &Path,
-) -> Result<(u64, u64), TransportError> {
-    let mut files_received: u64 = 0;
-    let mut bytes_received: u64 = 0;
+) -> Result<Vec<HistoryFile>, TransportError> {
+    let mut published = Vec::new();
 
     for (idx, (raw_name, blob_hash)) in collection.iter().enumerate() {
-        if let Some(selected) = selection
-            && !selected.contains(&idx)
-        {
+        if selection.is_some_and(|selected| !selected.contains(&idx)) {
+            continue;
+        }
+
+        // Empty folders travel as entries whose name ends in `/`.
+        if let Some(dir_name) = raw_name.strip_suffix('/') {
+            let dir = abs_out_dir.join(sanitize_safe_rel_path(dir_name)?);
+            ensure_safe_dir_tree(abs_out_dir, &dir)?;
             continue;
         }
 
         let safe_rel = sanitize_safe_rel_path(raw_name)?;
+        let _lock = lock_content(abs_out_dir, *blob_hash.as_bytes()).await;
 
-        if let Some((_, dedup_bytes)) =
+        if let Some(file) =
             try_local_dedup_into(ctx.history_store, *blob_hash, None, abs_out_dir, &safe_rel)
                 .await?
         {
-            files_received = files_received.saturating_add(1);
-            bytes_received = bytes_received.saturating_add(dedup_bytes);
+            published.push(file);
             continue;
         }
 
         let stage_path = prepare_export_staging_path(abs_out_dir, *blob_hash)?;
         let _cleanup = TempFileCleanup(stage_path.clone());
 
-        let exported_bytes = match ctx
-            .recv_store
-            .blobs()
-            .export_with_opts(ExportOptions {
-                hash: *blob_hash,
-                mode: ExportMode::Copy,
-                target: stage_path.clone(),
-            })
-            .finish()
-            .await
-        {
-            Ok(bytes) => bytes,
+        let size = match export_blob(ctx, *blob_hash, &stage_path).await {
+            Ok(size) => size,
             Err(first_err) => {
                 warn!(hash = %blob_hash, error = %first_err, "collection blob export failed; re-fetching");
-                ctx.downloader
-                    .download(HashAndFormat::raw(*blob_hash), Shuffled::new(vec![peer_id]))
-                    .await
-                    .map_err(|e| {
-                        TransportError::Blobs(format!("re-fetch collection blob failed: {e}"))
-                    })?;
-                ctx.recv_store
-                    .blobs()
-                    .export_with_opts(ExportOptions {
-                        hash: *blob_hash,
-                        mode: ExportMode::Copy,
-                        target: stage_path.clone(),
-                    })
-                    .finish()
-                    .await
-                    .map_err(|e| {
-                        TransportError::Blobs(format!("export collection blob failed: {e}"))
-                    })?
+                download_capped(
+                    ctx.downloader,
+                    HashAndFormat::raw(*blob_hash),
+                    peer_id,
+                    u64::MAX,
+                )
+                .await?;
+                export_blob(ctx, *blob_hash, &stage_path).await?
             }
         };
 
-        let _published = publish_staged_file(
+        let path = publish_staged_file(
             &stage_path,
             abs_out_dir,
             &safe_rel,
-            exported_bytes,
+            size,
             *blob_hash.as_bytes(),
         )
         .await?;
-
-        files_received = files_received.saturating_add(1);
-        bytes_received = bytes_received.saturating_add(exported_bytes);
+        published.push(HistoryFile {
+            path,
+            size,
+            blake3: *blob_hash.as_bytes(),
+        });
     }
 
-    Ok((files_received, bytes_received))
+    Ok(published)
 }
 
+/// `D18`: copies an identical file already received earlier instead of writing it from the network.
 pub(super) async fn try_local_dedup_into(
     history_store: Option<&ArcStore>,
-    root_hash: Hash,
+    hash: Hash,
     expected_size: Option<u64>,
     abs_out_dir: &Path,
     safe_rel: &Path,
-) -> Result<Option<(PathBuf, u64)>, TransportError> {
+) -> Result<Option<HistoryFile>, TransportError> {
     let Some(store) = history_store else {
         return Ok(None);
     };
-    let hash_bytes = *root_hash.as_bytes();
+    let hash_bytes = *hash.as_bytes();
     let Ok(matches) = store.find_history_by_hash(hash_bytes) else {
         return Ok(None);
     };
@@ -110,42 +141,39 @@ pub(super) async fn try_local_dedup_into(
     let out_root = abs_out_dir.to_path_buf();
     let rel = safe_rel.to_path_buf();
 
-    tokio::task::spawn_blocking(move || -> Result<Option<(PathBuf, u64)>, TransportError> {
-        for rec in matches {
-            if rec.status != HistoryStatus::Completed {
-                continue;
-            }
-            if let Some(exp) = expected_size
-                && rec.total_bytes != exp
-            {
-                continue;
-            }
-            let Ok(meta) = fs::symlink_metadata(&rec.dest_path) else {
+    tokio::task::spawn_blocking(move || -> Result<Option<HistoryFile>, TransportError> {
+        let candidates = matches
+            .iter()
+            .filter(|rec| rec.status == HistoryStatus::Completed)
+            .flat_map(HistoryRecord::file_entries)
+            .filter(|file| file.blake3 == hash_bytes)
+            .filter(|file| expected_size.is_none_or(|size| size == file.size));
+        for file in candidates {
+            let Ok(meta) = fs::symlink_metadata(&file.path) else {
                 continue;
             };
-            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != rec.total_bytes {
+            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != file.size {
                 continue;
             }
-            let Ok(actual_hash) = hash_regular_file(&rec.dest_path) else {
-                continue;
-            };
-            if actual_hash != hash_bytes {
+            if hash_regular_file(&file.path).ok() != Some(hash_bytes) {
                 continue;
             }
 
-            let resolved_rel = resolve_collision(|cand| out_root.join(cand).exists(), &rel);
-            let dest_path = out_root.join(resolved_rel);
+            let dest_path = out_root.join(resolve_collision(|c| out_root.join(c).exists(), &rel));
             if let Some(parent) = dest_path.parent() {
                 ensure_safe_dir_tree(&out_root, parent)?;
             }
-            copy_or_reflink(&rec.dest_path, &dest_path)?;
+            copy_or_reflink(&file.path, &dest_path)?;
             debug!(
-                src = %rec.dest_path.display(),
+                src = %file.path.display(),
                 dst = %dest_path.display(),
-                hash = %root_hash,
+                hash = %hash,
                 "satisfied fetch via D18 local content-addressed dedup"
             );
-            return Ok(Some((dest_path, rec.total_bytes)));
+            return Ok(Some(HistoryFile {
+                path: dest_path,
+                ..file
+            }));
         }
         Ok(None)
     })
@@ -153,6 +181,7 @@ pub(super) async fn try_local_dedup_into(
     .map_err(|e| TransportError::Blobs(format!("local dedup blocking task failed: {e}")))?
 }
 
+/// `D05`: publishes a complete `.partial` left by an interrupted run, discarding a corrupt one.
 pub(super) async fn try_recover_or_clean_partial(
     abs_out_dir: &Path,
     safe_rel: &Path,
@@ -188,8 +217,7 @@ pub(super) async fn try_recover_or_clean_partial(
             return Ok(None);
         }
 
-        let resolved_rel = resolve_collision(|cand| out_root.join(cand).exists(), &rel);
-        let dest_path = out_root.join(&resolved_rel);
+        let dest_path = out_root.join(resolve_collision(|c| out_root.join(c).exists(), &rel));
         if let Some(parent) = dest_path.parent() {
             ensure_safe_dir_tree(&out_root, parent)?;
         }
@@ -219,42 +247,4 @@ pub(super) async fn try_recover_or_clean_partial(
     })
     .await
     .map_err(|e| TransportError::Blobs(format!("partial recovery task failed: {e}")))?
-}
-
-pub(super) async fn publish_staged_file(
-    stage_path: &Path,
-    abs_out_dir: &Path,
-    safe_rel: &Path,
-    expected_size: u64,
-    expected_hash: [u8; 32],
-) -> Result<PathBuf, TransportError> {
-    let stage = stage_path.to_path_buf();
-    let out_root = abs_out_dir.to_path_buf();
-    let rel = safe_rel.to_path_buf();
-
-    tokio::task::spawn_blocking(move || -> Result<PathBuf, TransportError> {
-        let resolved_rel = resolve_collision(|candidate| out_root.join(candidate).exists(), &rel);
-        let dest_path = out_root.join(&resolved_rel);
-
-        if let Some(parent) = dest_path.parent() {
-            ensure_safe_dir_tree(&out_root, parent)?;
-        }
-
-        let mut atomic = AtomicReceiverFile::create(
-            &dest_path,
-            expected_size,
-            expected_hash,
-            check_writable_space,
-        )?;
-
-        let mut src = File::open(&stage)?;
-        io::copy(&mut src, &mut atomic)?;
-        drop(src);
-        let _ = fs::remove_file(&stage);
-
-        let final_path = atomic.commit()?;
-        Ok(final_path)
-    })
-    .await
-    .map_err(|e| TransportError::Blobs(format!("publish blocking task failed: {e}")))?
 }

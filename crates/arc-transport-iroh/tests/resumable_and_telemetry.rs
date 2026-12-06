@@ -233,6 +233,7 @@ async fn d05_d18_corrupt_partial_recovery_and_local_dedup() {
                 status: HistoryStatus::Completed,
                 completed_at_unix: 1_700_000_000,
                 error_reason: None,
+                files: Vec::new(),
             },
             1_700_000_000,
         )

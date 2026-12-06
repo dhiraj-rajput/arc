@@ -510,6 +510,7 @@ impl DataPlane for FakeDataPlane {
                 out_dir,
                 files_received,
                 bytes_received: share.total_bytes,
+                files: Vec::new(),
             })
         })
     }
@@ -567,6 +568,7 @@ impl DataPlane for FakeDataPlane {
                 out_dir,
                 files_received,
                 bytes_received,
+                files: Vec::new(),
             })
         })
     }

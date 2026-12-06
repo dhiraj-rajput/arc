@@ -1,6 +1,6 @@
 //! Crash-safe atomic receiver file writer.
 
-use super::{File, OpenOptions, Path, PathBuf, SafetyError, Write, fs, io};
+use super::{File, OpenOptions, Path, PathBuf, SafetyError, Write, fs, io, resolve_collision};
 
 /// Crash-safe, hash-verified receiver file writer using `.arc-tmp/<hex>.partial`.
 #[derive(Debug)]
@@ -152,6 +152,37 @@ impl AtomicReceiverFile {
     /// Flushes, verifies byte count and BLAKE3 digest, strips executable bits,
     /// checks destination against symlinks, and atomically publishes via `rename`.
     pub fn commit(mut self) -> Result<PathBuf, SafetyError> {
+        self.verify_staged()?;
+        fs::rename(&self.temp_path, &self.final_path)?;
+        Ok(self.final_path.clone())
+    }
+
+    /// Like [`Self::commit`], but never replaces an existing file: if the destination is
+    /// taken, publishes under the first free numbered variant of `wanted` instead.
+    pub fn commit_keep_both(mut self, wanted: &Path) -> Result<PathBuf, SafetyError> {
+        self.verify_staged()?;
+        let mut candidate = self.final_path.clone();
+        loop {
+            // `hard_link` fails when the target exists, which makes claiming a name atomic.
+            match fs::hard_link(&self.temp_path, &candidate) {
+                Ok(()) => {
+                    fs::remove_file(&self.temp_path)?;
+                    return Ok(candidate);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                // Filesystems without hard links (FAT, some network shares).
+                Err(_) if !candidate.exists() => {
+                    fs::rename(&self.temp_path, &candidate)?;
+                    return Ok(candidate);
+                }
+                Err(_) => {}
+            }
+            candidate = resolve_collision(Path::exists, wanted);
+        }
+    }
+
+    /// Closes the staging file after checking size, digest and symlink safety.
+    fn verify_staged(&mut self) -> Result<(), SafetyError> {
         let mut file = self
             .file
             .take()
@@ -199,8 +230,7 @@ impl AtomicReceiverFile {
             });
         }
 
-        fs::rename(&self.temp_path, &self.final_path)?;
-        Ok(self.final_path.clone())
+        Ok(())
     }
 }
 

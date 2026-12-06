@@ -27,6 +27,7 @@ fn v1_to_v2_migration_preserves_history_and_initializes_phase4_tables() {
         status: HistoryStatus::Completed,
         completed_at_unix: 1_700_000_000,
         error_reason: None,
+        files: Vec::new(),
     };
 
     {

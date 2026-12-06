@@ -1,6 +1,15 @@
 //! Path sanitization, staging directories and hashing helpers.
 
-use super::*;
+use std::fs::{self, File};
+use std::io::{self, Read as _};
+use std::path::{Component, Path, PathBuf};
+
+use arc_safety::{
+    MAX_COMPONENT_BYTES, SafetyError, sanitize_component, sanitize_display, sanitize_rel_path,
+};
+use iroh_blobs::Hash;
+
+use crate::error::TransportError;
 
 pub(super) fn hash_regular_file(path: &Path) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;

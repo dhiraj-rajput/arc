@@ -19,7 +19,7 @@ use arc_safety::{
     FileFingerprint, ScannedFile, copy_or_reflink, resolve_collision, sanitize_component,
     sanitize_display, sanitize_rel_path, snapshot_file, verify_unchanged,
 };
-use arc_storage::{ArcStore, HistoryRecord, HistoryStatus};
+use arc_storage::{ArcStore, HistoryFile, HistoryRecord, HistoryStatus};
 use tokio::sync::{Notify, watch};
 
 use crate::error::CoreError;
@@ -268,6 +268,7 @@ impl FetchMeta {
             status,
             completed_at_unix,
             error_reason,
+            files: Vec::new(),
         }
     }
 }

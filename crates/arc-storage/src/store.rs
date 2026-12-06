@@ -237,7 +237,8 @@ impl ArcStore {
         Ok(records)
     }
 
-    /// Finds history entries matching `dest_path`, ordered newest-first (for `arc verify`).
+    /// Finds history entries that published `path` (as the destination or as one of its files),
+    /// ordered newest-first (for `arc verify`).
     pub fn find_history_by_path(
         &self,
         path: impl AsRef<Path>,
@@ -246,7 +247,7 @@ impl ArcStore {
         let records = self.read_history_newest_first()?;
         Ok(records
             .into_iter()
-            .filter(|rec| rec.dest_path == target)
+            .filter(|rec| rec.dest_path == target || rec.files.iter().any(|f| f.path == target))
             .collect())
     }
 
@@ -255,7 +256,7 @@ impl ArcStore {
         let records = self.read_history_newest_first()?;
         Ok(records
             .into_iter()
-            .filter(|rec| rec.root_hash == hash)
+            .filter(|rec| rec.root_hash == hash || rec.files.iter().any(|f| f.blake3 == hash))
             .collect())
     }
 
@@ -290,6 +291,7 @@ impl ArcStore {
                         status: HistoryStatus::Completed,
                         completed_at_unix: now_unix,
                         error_reason: None,
+                        files: Vec::new(),
                     };
                     append_and_prune_history(&mut history_table, &history_rec, now_unix)?;
                     let _ = resume_table.remove(rec.transfer_id.as_str())?;

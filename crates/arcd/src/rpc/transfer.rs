@@ -200,6 +200,7 @@ pub(super) fn record_send_history(
         status,
         completed_at_unix: now_unix,
         error_reason: None,
+        files: Vec::new(),
     };
     if let Err(err) = ctx.store.append_history(&record, now_unix) {
         warn!(error = %err, transfer_id = %outcome.transfer_id, "failed to append send history");
@@ -252,6 +253,7 @@ pub(super) async fn handle_get(
                 peer_id: encode_hex(&ticket.endpoint_id),
                 file_name: sanitize_display(&ticket.file_name, DISPLAY_WIDTH_CAP),
                 dest_path: dedup_dest,
+                files: Vec::new(),
                 total_bytes: ticket.total_bytes,
                 root_hash: ticket.root_hash,
                 status: HistoryStatus::Completed,
@@ -261,6 +263,7 @@ pub(super) async fn handle_get(
             if let Err(err) = ctx.store.append_history(&record, now) {
                 warn!(error = %err, %transfer_id, "failed to append dedup get history");
             }
+            apply_quarantine_to_transfer(ctx, &transfer_id, "ticket", false);
             ctx.engine.events().emit_progress_update(
                 &transfer_id,
                 "complete",
@@ -294,7 +297,7 @@ pub(super) async fn handle_get(
     match ctx.engine.get_by_ticket(&parsed.ticket, &out_dir).await {
         Ok(outcome) => {
             ctx.record_completed_transfer();
-            apply_quarantine_for_latest_history(ctx, &outcome.transfer_id, "ticket", false);
+            apply_quarantine_to_transfer(ctx, &outcome.transfer_id, "ticket", false);
             ok_response(
                 id,
                 GetResult {
@@ -465,12 +468,14 @@ pub(super) fn history_record_to_entry(rec: HistoryRecord) -> HistoryEntry {
     }
     .to_owned();
 
+    let files = u64::try_from(rec.files.len().max(1)).unwrap_or(u64::MAX);
+
     HistoryEntry {
         transfer_id: rec.transfer_id,
         direction,
         peer_or_ticket: sanitize_json_text(&peer_or_ticket, MAX_RPC_ERROR_WIDTH),
         root_hash: encode_hex(&rec.root_hash),
-        files: 1,
+        files,
         total_bytes: rec.total_bytes,
         dest_path: sanitize_json_text(&rec.dest_path.to_string_lossy(), MAX_RPC_PATH_WIDTH),
         completed_at_unix: rec.completed_at_unix,
@@ -598,18 +603,25 @@ pub(super) fn queue_offline_contact_offer(
     })
 }
 
-pub(super) fn apply_quarantine_for_latest_history(
+/// Marks every file published by the newest history record of `transfer_id` (`C19`).
+pub(super) fn apply_quarantine_to_transfer(
     ctx: &DaemonContext,
     transfer_id: &str,
     origin_label: &str,
     fully_trusted: bool,
 ) {
-    if let Ok(entries) = ctx.store.list_history(8)
-        && let Some(rec) = entries.into_iter().find(|r| r.transfer_id == transfer_id)
-        && rec.dest_path.is_file()
-        && let Err(err) = apply_quarantine(&rec.dest_path, origin_label, fully_trusted)
-    {
-        warn!(error = %err, path = %rec.dest_path.display(), "failed applying quarantine marker");
+    let Ok(entries) = ctx.store.list_history(MAX_HISTORY_ENTRIES) else {
+        return;
+    };
+    let Some(rec) = entries.into_iter().find(|r| r.transfer_id == transfer_id) else {
+        return;
+    };
+    for file in rec.file_entries() {
+        if file.path.is_file()
+            && let Err(err) = apply_quarantine(&file.path, origin_label, fully_trusted)
+        {
+            warn!(error = %err, path = %file.path.display(), "failed applying quarantine marker");
+        }
     }
 }
 
@@ -635,7 +647,7 @@ pub async fn accept_offer_and_quarantine(
         None => ("peer".to_owned(), false),
     };
     let fully_trusted = override_fully_trusted.unwrap_or(default_ft);
-    apply_quarantine_for_latest_history(ctx, &outcome.transfer_id, &origin_label, fully_trusted);
+    apply_quarantine_to_transfer(ctx, &outcome.transfer_id, &origin_label, fully_trusted);
     let _ = ctx
         .notifier
         .resolve_offer_action(NotificationAction::Accept { offer_id })

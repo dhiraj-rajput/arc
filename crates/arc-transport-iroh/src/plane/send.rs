@@ -1,12 +1,26 @@
 //! Sender-side blob staging.
 
-use super::paths::{rel_path_to_unix_string, resolve_abs_path};
-use super::{
-    AddPathOptions, Arc, ArcStore, BlobFormat, Collection, FsStore, FuturesUnordered, Hash,
-    HashAndFormat, HashCacheEntry, ImportMode, MAX_CONCURRENT_SMALL_IMPORTS, Path, PreparedShare,
-    SafetyError, ScannedFile, Semaphore, Store, StreamExt, TransportError, debug, snapshot_file,
-    verify_unchanged,
+use std::path::Path;
+use std::sync::Arc;
+
+use arc_core::PreparedShare;
+use arc_safety::{SafetyError, ScannedFile, snapshot_file, verify_unchanged};
+use arc_storage::{ArcStore, HashCacheEntry};
+use iroh_blobs::{
+    BlobFormat, Hash, HashAndFormat,
+    api::{Store, blobs::AddPathOptions, proto::ImportMode},
+    format::collection::Collection,
+    store::fs::FsStore,
 };
+use n0_future::{FuturesUnordered, StreamExt};
+use tokio::sync::Semaphore;
+use tracing::debug;
+
+use super::paths::{rel_path_to_unix_string, resolve_abs_path};
+use crate::error::TransportError;
+
+/// Maximum concurrent file imports when staging multi-file selections (`arc-bench` / ADR 0005).
+pub const MAX_CONCURRENT_SMALL_IMPORTS: usize = 32;
 
 /// Stages scanned sender files in `sender_store` with drift verification (`B11`–`B13`),
 /// optional `ArcStore` hash caching, and bounded concurrency (`MAX_CONCURRENT_SMALL_IMPORTS = 32`).
@@ -15,7 +29,8 @@ pub(crate) async fn send_file_blobs(
     hash_store: Option<Arc<ArcStore>>,
     files: Vec<ScannedFile>,
 ) -> Result<PreparedShare, TransportError> {
-    let regular: Vec<ScannedFile> = files.into_iter().filter(|f| !f.is_dir).collect();
+    let (empty_dirs, regular): (Vec<ScannedFile>, Vec<ScannedFile>) =
+        files.into_iter().partition(|f| f.is_dir);
     if regular.is_empty() {
         return Err(TransportError::Safety(SafetyError::EmptySelection));
     }
@@ -30,7 +45,7 @@ pub(crate) async fn send_file_blobs(
             .map_err(|e| TransportError::Blobs(format!("failed to pin blob tag: {e}")))?;
 
         let hash = *tt.hash().as_bytes();
-        let primary_name = single.rel_path.to_string_lossy().into_owned();
+        let primary_name = rel_path_to_unix_string(&single.rel_path);
         debug!(hash = %tt.hash(), size = single.size, "staged single blob");
         drop(tt);
         return Ok(PreparedShare {
@@ -46,7 +61,7 @@ pub(crate) async fn send_file_blobs(
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_SMALL_IMPORTS));
     let mut in_flight = FuturesUnordered::new();
     let mut staged = Vec::with_capacity(regular.len());
-    let primary_name = regular[0].rel_path.to_string_lossy().into_owned();
+    let primary_name = rel_path_to_unix_string(&regular[0].rel_path);
     let file_count = u64::try_from(regular.len()).unwrap_or(u64::MAX);
 
     for (idx, entry) in regular.into_iter().enumerate() {
@@ -77,6 +92,17 @@ pub(crate) async fn send_file_blobs(
     }
 
     staged.sort_by_key(|(idx, _, _, _)| *idx);
+    let dir_marker = if empty_dirs.is_empty() {
+        None
+    } else {
+        let tag = sender_store
+            .blobs()
+            .add_slice(b"")
+            .temp_tag()
+            .await
+            .map_err(|e| TransportError::Blobs(format!("failed to import marker: {e}")))?;
+        Some(tag)
+    };
 
     let mut temp_tags = Vec::with_capacity(staged.len());
     let mut collection = Collection::default();
@@ -86,6 +112,13 @@ pub(crate) async fn send_file_blobs(
         collection.push(normalized_name, tt.hash());
         temp_tags.push(tt);
         total_bytes = total_bytes.saturating_add(size);
+    }
+
+    if let Some(marker) = &dir_marker {
+        for dir in &empty_dirs {
+            let name = format!("{}/", rel_path_to_unix_string(&dir.rel_path));
+            collection.push(name, marker.hash());
+        }
     }
 
     let store_ref: &Store = sender_store;
@@ -99,6 +132,7 @@ pub(crate) async fn send_file_blobs(
         .await
         .map_err(|e| TransportError::Blobs(format!("failed to pin collection tag: {e}")))?;
     drop(temp_tags);
+    drop(dir_marker);
 
     let root_hash = *col_tag.hash().as_bytes();
     drop(col_tag);

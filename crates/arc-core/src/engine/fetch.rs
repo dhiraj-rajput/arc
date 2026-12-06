@@ -2,9 +2,9 @@
 
 use super::{
     ArcEngine, Clock, CoreError, CoreEvent, DISPLAY_WIDTH_CAP, DataPlane, EventSink, FetchMeta,
-    FetchResult, Fs, GetOutcome, HistoryStatus, InFlightError, InFlightGuard, InFlightOutcome,
-    OfferId, OfferState, Path, PathBuf, Ticket, TrackedTransfer, Transport, await_in_flight,
-    encode_hex, sanitize_display, sanitize_rel_path, watch,
+    FetchResult, Fs, GetOutcome, HistoryFile, HistoryStatus, InFlightError, InFlightGuard,
+    InFlightOutcome, OfferId, OfferState, Path, PathBuf, Ticket, TrackedTransfer, Transport,
+    await_in_flight, encode_hex, sanitize_display, sanitize_rel_path, watch,
 };
 
 impl<T, D, C, F, E> ArcEngine<T, D, C, F, E>
@@ -189,8 +189,9 @@ where
             self.transition_offer(&oid, OfferState::Complete)?;
         }
 
-        let published_dest = fetched.out_dir.join(&meta.rel_path);
-        let completed_rec = meta.history_record(
+        let published_dest =
+            published_root(&fetched.files).unwrap_or_else(|| fetched.out_dir.join(&meta.rel_path));
+        let mut completed_rec = meta.history_record(
             published_dest,
             fetched.bytes_received,
             fetched.root_hash,
@@ -198,6 +199,7 @@ where
             self.clock.now_unix(),
             None,
         );
+        completed_rec.files = fetched.files;
         self.append_history_if_store(&completed_rec, true)?;
 
         self.events.emit(CoreEvent::TransferComplete {
@@ -259,4 +261,19 @@ where
         self.finalize_fetched_transfer(&meta, fetched, true, true, None)
             .await
     }
+}
+
+/// The single published file, or the deepest directory shared by all published files.
+fn published_root(files: &[HistoryFile]) -> Option<PathBuf> {
+    let (first, rest) = files.split_first()?;
+    if rest.is_empty() {
+        return Some(first.path.clone());
+    }
+    let mut common = first.path.parent()?.to_path_buf();
+    while !rest.iter().all(|f| f.path.starts_with(&common)) {
+        if !common.pop() {
+            return None;
+        }
+    }
+    Some(common)
 }
