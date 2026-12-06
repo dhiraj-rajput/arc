@@ -1,10 +1,24 @@
 //! Endpoint construction helpers: custom relays, QUIC transport config and mDNS lookup.
 
+use std::time::Duration;
+
+use iroh_blobs::util::connection_pool;
+
 use super::{
     Arc, Bbr3Config, CongestionControllerKind, CubicConfig, Endpoint, FromStr, IrohConfig,
     MdnsAddressLookup, MdnsMode, MdnsState, NetworkMode, QuicTransportConfig, RelayMap, RelayMode,
     RelayUrl, TransportError, VarInt, info, warn,
 };
+
+/// Connection settings for downloads.
+///
+/// The downloader allows only one second to connect unless told otherwise, which is too short
+/// to look a peer up and reach it through a relay on another continent.
+pub(crate) fn download_pool_options(connect_timeout: Duration) -> connection_pool::Options {
+    let mut options = connection_pool::Options::default();
+    options.connect_timeout = connect_timeout;
+    options
+}
 
 pub(crate) fn apply_custom_relays(
     builder: iroh::endpoint::Builder,
@@ -91,5 +105,17 @@ pub(crate) fn attach_mdns_lookup(endpoint: &Endpoint, mdns: MdnsMode) -> MdnsSta
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloads_use_the_configured_connect_timeout() {
+        let timeout = crate::DEFAULT_CONNECT_TIMEOUT;
+        assert_eq!(download_pool_options(timeout).connect_timeout, timeout);
+        assert!(timeout >= Duration::from_secs(10));
     }
 }

@@ -51,7 +51,8 @@ pub use crate::config::{
     SEND_WND_64_MIB, STREAM_RWND_32_MIB,
 };
 use crate::helpers::{
-    apply_custom_relays, attach_mdns_lookup, build_quic_transport_config, log_platform_datapath,
+    apply_custom_relays, attach_mdns_lookup, build_quic_transport_config, download_pool_options,
+    log_platform_datapath,
 };
 
 #[derive(Debug)]
@@ -66,7 +67,6 @@ struct IrohTransportInner {
     mdns_state: MdnsState,
     mode: NetworkMode,
     relay_urls: Vec<String>,
-    connect_timeout: Duration,
     store: Mutex<Option<Arc<ArcStore>>>,
     peer_telemetry: Arc<TelemetryCache>,
     wire_rx: Mutex<Option<mpsc::UnboundedReceiver<(EndpointId, WireMessage)>>>,
@@ -147,7 +147,9 @@ impl IrohTransport {
             .accept(arc_proto::ALPN, control_handler)
             .spawn();
 
-        let downloader = Downloader::new(&recv_store, &endpoint);
+        let downloader = Downloader::builder(&recv_store, &endpoint)
+            .pool_options(download_pool_options(config.connect_timeout))
+            .build();
         let endpoint_id = *endpoint.id().as_bytes();
 
         log_platform_datapath(config.mode, config.congestion_controller, &endpoint);
@@ -164,7 +166,6 @@ impl IrohTransport {
                 mdns_state,
                 mode: config.mode,
                 relay_urls: config.relay_urls,
-                connect_timeout: config.connect_timeout,
                 store: Mutex::new(None),
                 peer_telemetry,
                 wire_rx: Mutex::new(Some(wire_rx)),

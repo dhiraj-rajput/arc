@@ -51,7 +51,6 @@ The end-to-end script covers single files, folders, several paths, name collisio
 | Resume | The daemon never writes resume records. After a daemon restart, run `get` again or accept the restored offer; stored blocks are reused |
 | Sending | There is no way to override the refusal to share `/` or the home folder |
 | CLI | `--approve` is rejected until it is implemented |
-| Network | The transport's connect timeout setting is not applied |
 | Windows | Toast notifications report unavailable; the scheduled-task service install has not run on Windows |
 | Performance | Two daemons take 9 to 16 s to start for the first time in the end-to-end run, against about 4 s for a restart; the cause is not yet known |
 

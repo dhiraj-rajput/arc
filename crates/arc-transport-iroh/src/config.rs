@@ -52,7 +52,7 @@ pub struct IrohConfig {
     pub mdns: MdnsMode,
     /// Optional custom relay server URLs (`RelayMode::Custom`); empty uses default N0 relays.
     pub relay_urls: Vec<String>,
-    /// Timeout used for explicit connect / path probes (`E05`, `E20`).
+    /// How long a download may take to connect to its peer (`E05`, `E20`).
     pub connect_timeout: Duration,
     /// When `true`, binds only `127.0.0.1:0` (ignored in `ForceRelay`, useful for loopback tests).
     pub loopback_only: bool,

@@ -89,7 +89,6 @@ impl DataPlane for IrohTransport {
             if self.inner.shut_down.load(Ordering::SeqCst) {
                 return Err(CoreError::DataPlane("transport is shut down".to_owned()));
             }
-            let _ = self.inner.connect_timeout;
             let store = self.store();
             let ctx = FetchContext {
                 endpoint: &self.inner.endpoint,
