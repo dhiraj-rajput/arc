@@ -186,10 +186,11 @@ async fn probe_desktop_capabilities() -> ChannelCapability {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(clippy::unused_async)]
 async fn probe_desktop_capabilities() -> ChannelCapability {
     ChannelCapability {
         supports_buttons: false,
-        available: cfg!(any(target_os = "macos", target_os = "windows")),
+        available: cfg!(target_os = "macos"),
     }
 }
 
@@ -256,6 +257,7 @@ async fn send_desktop_notification(
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[allow(clippy::unused_async)]
 async fn send_desktop_notification(
     _payload: &NotificationPayload,
 ) -> Result<DeliveredAlert, NotifyError> {

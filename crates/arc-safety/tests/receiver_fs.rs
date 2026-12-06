@@ -119,6 +119,7 @@ fn c07_readonly_destination_rejected_before_download() {
         fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
     #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)] // Unix is handled above.
     {
         let mut restore = fs::metadata(&ro_dir).unwrap().permissions();
         restore.set_readonly(false);

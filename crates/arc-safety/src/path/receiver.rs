@@ -267,6 +267,8 @@ impl Drop for AtomicReceiverFile {
     }
 }
 
+// Only Unix can fail here; the signature stays the same on every platform.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 pub(crate) fn apply_safe_permissions(file: &File) -> Result<(), SafetyError> {
     #[cfg(unix)]
     {

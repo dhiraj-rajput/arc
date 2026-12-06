@@ -85,6 +85,8 @@ impl LocalIpcListener {
     /// - Unix (`I01`, `I02`): creates `0700` parent directory, verifies ownership, cleans up stale
     ///   dead sockets, binds `UnixListener`, and sets socket mode `0600`.
     /// - Windows: creates a named pipe with `first_pipe_instance(true)` and a current-user SID DACL.
+    // Only the Unix side awaits; callers use one API on every platform.
+    #[cfg_attr(windows, allow(clippy::unused_async, clippy::unused_async_trait_impl))]
     pub async fn bind(endpoint: &Path) -> Result<Self, IpcError> {
         #[cfg(unix)]
         {
@@ -144,6 +146,8 @@ pub enum LocalIpcStream {
 
 impl LocalIpcStream {
     /// Connects as a local client to an active daemon listener at `endpoint`.
+    // Only the Unix side awaits; callers use one API on every platform.
+    #[cfg_attr(windows, allow(clippy::unused_async, clippy::unused_async_trait_impl))]
     pub async fn connect(endpoint: &Path) -> Result<Self, IpcError> {
         #[cfg(unix)]
         {
@@ -353,12 +357,12 @@ mod win_acl {
         HLOCAL, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
-        EXPLICIT_ACCESS_W, NO_INHERITANCE, SET_ACCESS, SetEntriesInAclW, TRUSTEE_IS_SID,
-        TRUSTEE_IS_USER, TRUSTEE_W,
+        EXPLICIT_ACCESS_W, SET_ACCESS, SetEntriesInAclW, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::{
-        ACL, GetTokenInformation, InitializeSecurityDescriptor, SECURITY_ATTRIBUTES,
-        SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        ACL, GetTokenInformation, InitializeSecurityDescriptor, NO_INHERITANCE,
+        SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -421,8 +425,9 @@ mod win_acl {
             )));
         }
 
-        let mut token_buf = vec![0u8; usize::try_from(needed).unwrap_or(usize::MAX)];
-        // SAFETY: `token_buf` has `needed` writable bytes as returned by the prior size query.
+        // `u64` storage keeps the buffer aligned for `TOKEN_USER`.
+        let mut token_buf = vec![0u64; usize::try_from(needed).unwrap_or(usize::MAX).div_ceil(8)];
+        // SAFETY: `token_buf` has at least `needed` writable bytes as returned by the prior size query.
         let ok = unsafe {
             GetTokenInformation(
                 token_handle,

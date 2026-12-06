@@ -71,9 +71,7 @@ pub fn has_quarantine_marker(path: &Path) -> bool {
     {
         let mut ads = path.as_os_str().to_os_string();
         ads.push(":Zone.Identifier");
-        std::fs::read_to_string(ads)
-            .map(|s| s.contains("ZoneId=3"))
-            .unwrap_or(false)
+        std::fs::read_to_string(ads).is_ok_and(|s| s.contains("ZoneId=3"))
     }
 
     #[cfg(target_os = "macos")]

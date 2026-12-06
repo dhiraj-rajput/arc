@@ -3,7 +3,9 @@
 //! Sender drift detection, `.arcignore` rules, symlink loop detection, permissions, depth limits,
 //! and root/`$HOME` safeguards (Catalog: `B07`, `B10`, `B11`–`B13`, `B21`, `B22`, `B23`, `D13`).
 
-use std::fs::{self, File};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 

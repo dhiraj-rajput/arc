@@ -17,18 +17,19 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// Returns `true` when `err` indicates out-of-space (`ENOSPC`) or quota exceeded (`EDQUOT`).
 #[must_use]
 pub fn is_disk_full_error(err: &io::Error) -> bool {
-    if err.kind() == io::ErrorKind::StorageFull {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if matches!(
-            rustix::io::Errno::from_io_error(err),
-            Some(rustix::io::Errno::NOSPC | rustix::io::Errno::DQUOT)
-        ) {
-            return true;
-        }
-    }
+    err.kind() == io::ErrorKind::StorageFull || is_linux_space_errno(err)
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_space_errno(err: &io::Error) -> bool {
+    matches!(
+        rustix::io::Errno::from_io_error(err),
+        Some(rustix::io::Errno::NOSPC | rustix::io::Errno::DQUOT)
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn is_linux_space_errno(_err: &io::Error) -> bool {
     false
 }
 
@@ -491,6 +492,8 @@ fn finalize_staged_file(tmp_dst: &Path, dst: &Path) -> Result<(), SafetyError> {
     Ok(())
 }
 
+// Only Unix can fail here; the signature stays the same on every platform.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn sync_parent_dir(path: &Path) -> Result<(), SafetyError> {
     #[cfg(unix)]
     {

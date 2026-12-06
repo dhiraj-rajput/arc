@@ -57,6 +57,8 @@ fn deterministic_bytes(len: usize, seed: u64) -> Vec<u8> {
     out
 }
 
+// Windows pipe names do not live in a directory.
+#[cfg_attr(windows, allow(unused_variables))]
 fn ipc_endpoint_path(base: &Path, label: &str) -> PathBuf {
     #[cfg(unix)]
     {

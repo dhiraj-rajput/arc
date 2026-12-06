@@ -4,6 +4,8 @@
     clippy::panic,
     clippy::arithmetic_side_effects
 )]
+// Most cases here exercise Unix sockets; Windows builds only part of this file.
+#![cfg_attr(windows, allow(unused_imports, unused_variables))]
 
 use std::collections::HashMap;
 use std::io::Cursor;
