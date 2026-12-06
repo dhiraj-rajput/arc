@@ -99,7 +99,9 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<ExitCode> 
     return EXIT_CODES.OK;
   }
 
-  const command = positionals[0];
+  // With no command, a person at a terminal gets the interface; scripts get the usage error.
+  const wantsTui = !positionals[0] && isTTY && !jsonFlag && !env.CI && !values["no-tui"];
+  const command = positionals[0] ?? (wantsTui ? "tui" : undefined);
   if (!command) {
     const help = formatHelpText();
     if (jsonFlag) {
@@ -279,6 +281,8 @@ async function dispatch(run: Invocation, probeIpc: ProbeIpc): Promise<ExitCode> 
       return withDaemon(run, (ctx) =>
         runOffersCommand(ctx, positionals, { out: values.out, reason: values.reason }),
       );
+    case "tui":
+      return runTuiCommand(run);
     case "doctor":
       return runDoctorCommand(run);
     case "daemon":
@@ -307,6 +311,18 @@ async function dispatch(run: Invocation, probeIpc: ProbeIpc): Promise<ExitCode> 
         run.useColor,
       );
   }
+}
+
+async function runTuiCommand(run: Invocation): Promise<ExitCode> {
+  if (!run.isTTY || run.jsonFlag) {
+    return run.usageError("The interface needs a terminal. Use a command, or run `arc --help`.");
+  }
+  return withDaemon(run, async (ctx) => {
+    // Loaded here so that ordinary commands do not pay for React and Ink.
+    const { runTui } = await import("./tui/run.js");
+    await runTui(ctx.client, ctx.version);
+    return EXIT_CODES.OK;
+  });
 }
 
 function isMainModule(): boolean {

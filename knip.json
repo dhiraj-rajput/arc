@@ -6,8 +6,8 @@
       "project": ["scripts/**/*.{ts,mjs}"]
     },
     "packages/arc-share": {
-      "entry": ["src/cli.ts", "tests/**/*.test.ts"],
-      "project": ["src/**/*.ts", "tests/**/*.ts"]
+      "entry": ["src/cli.ts", "tests/**/*.test.{ts,tsx}"],
+      "project": ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}"]
     },
     "packages/arc-games": {
       "entry": ["src/index.ts", "src/play.ts", "tests/**/*.test.ts"],

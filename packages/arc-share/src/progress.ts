@@ -1,4 +1,5 @@
 import { sanitizeTerminalText } from "./escape.js";
+import { formatBytes, formatEta } from "./format.js";
 import type {
   JsonRpcNotification,
   OfferChangedEvent,
@@ -13,28 +14,6 @@ const PLAIN_LINE_EVERY_MS = 2_000;
 
 /** Returns to the start of the line and clears it. */
 const CLEAR_LINE = "\r\x1b[2K";
-
-const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return "0 B";
-  }
-  const unit = Math.min(UNITS.length - 1, Math.floor(Math.log2(bytes) / 10));
-  const value = bytes / 1024 ** unit;
-  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${UNITS[unit]}`;
-}
-
-function formatEta(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds));
-  if (total < 60) {
-    return `${total}s`;
-  }
-  if (total < 3600) {
-    return `${Math.floor(total / 60)}m${total % 60}s`;
-  }
-  return `${Math.floor(total / 3600)}h${Math.floor((total % 3600) / 60)}m`;
-}
 
 function finite(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;

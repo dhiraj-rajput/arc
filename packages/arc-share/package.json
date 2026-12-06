@@ -28,5 +28,12 @@
     "@arc-share/arcd-linux-arm64-musl": "0.1.0",
     "@arc-share/arcd-win32-x64-msvc": "0.1.0",
     "@arc-share/arcd-win32-arm64-msvc": "0.1.0"
+  },
+  "dependencies": {
+    "ink": "^7",
+    "react": "^19.2"
+  },
+  "devDependencies": {
+    "@types/react": "^19"
   }
 }
