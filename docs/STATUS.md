@@ -13,8 +13,8 @@ A feature counts only when the daemon actually uses it. Passing unit tests on an
 | 2 Reliable transfer and speed gate | Partial | Verified streaming, no-overwrite publish, drift detection, pause, resume, cancel, free-space check, benchmark harness | Gate G1 is only provisionally passed on loopback ([ADR 0005](adr/0005-gate-g1-data-plane.md)): real hardware and the small-file target are open. Resume state is not persisted (see below). Fuzz and concurrency suites |
 | 3 Wide area and relay | Partial | LAN-only, hybrid and forced-relay daemon modes, relay deployment files | A direct connection between two different networks and the relay-to-direct upgrade (only relayed transfers have been seen); netlab scenarios that run a real workload |
 | 4 Identity, offers, notifications | Partial | Pairing with words confirmed on both sides, contacts and trust, offers that survive restarts, offline outbox, `recv` prompts and `--auto` with quarantine, daemon install | Desktop notifications are not wired to offers; Windows notifications report unavailable; macOS helper; service install is untested on macOS and Windows |
-| 5 TUI and npm release | Not started | | Everything |
-| 6 Waiting Room games | Not started | | |
+| 5 TUI and npm release | In progress | CI, build and release workflows are merged (never run, since nothing is pushed). Live progress for `get`, `recv` and `send --wait` is being built on a separate branch and is not merged | The Ink TUI and its six screens, shell completions, `config`, `daemon logs`, history search; daemon prerequisites (transfer list, offer manifest, config and pairing events, contact presence, notifications); first real run of the workflows |
+| 6 Waiting Room games | Partial | `packages/arc-games` is merged: Dino Dash, Snake, scores, a terminal harness (`play.ts`) and tests | Showing a game on the Transfer screen, which needs the Phase 5 TUI |
 | 7 Benchmark lab and tuning | Not started | Early `arc-bench` harness | |
 | 8 Advanced sharing | Not started | `.arcignore` already applies to sends | |
 | 9 Flutter GUI and mobile | Deferred | | |
@@ -79,7 +79,7 @@ Kept because the roadmap needs them. Either connect them or delete them when the
 ## What comes next
 
 1. **Finish verification:** the items under "Not tested yet".
-2. **CI/CD** (needs the branch pushed):
+2. **CI/CD** (workflows are merged but have never run; they need the branch pushed):
    - Fail when `cargo test` changes `generated/ipc.ts`.
    - Run the two-daemon script; lint the shipped build (`cargo clippy -p arcd`).
    - Get the Windows and macOS test jobs green; Windows tests have never run, so expect failures.
