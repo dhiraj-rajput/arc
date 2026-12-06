@@ -2,10 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCliArgs } from "./args.js";
+import { runCompleteHelper, runCompletionsCommand } from "./commands/completions.js";
+import { runConfigCommand } from "./commands/config.js";
 import { runContactsCommand } from "./commands/contacts.js";
 import { type Invocation, usageErrorFor, withDaemon } from "./commands/context.js";
 import { runDaemonCommand } from "./commands/daemon.js";
 import { runDoctorCommand } from "./commands/doctor.js";
+import { runGamesCommand } from "./commands/games.js";
 import { runControlCommand, runHistoryCommand, runVerifyCommand } from "./commands/history.js";
 import { runPairCommand, runWhoamiCommand } from "./commands/identity.js";
 import { runOffersCommand } from "./commands/offers.js";
@@ -282,6 +285,14 @@ async function dispatch(run: Invocation, probeIpc: ProbeIpc): Promise<ExitCode> 
       return withDaemon(run, (ctx) =>
         runOffersCommand(ctx, positionals, { out: values.out, reason: values.reason }),
       );
+    case "config":
+      return withDaemon(run, (ctx) => runConfigCommand(ctx, positionals));
+    case "games":
+      return runGamesCommand(run);
+    case "completions":
+      return runCompletionsCommand(run);
+    case "__complete":
+      return runCompleteHelper(run);
     case "tui":
       return runTuiCommand(run);
     case "doctor":

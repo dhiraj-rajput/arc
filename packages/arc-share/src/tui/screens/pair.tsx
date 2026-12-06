@@ -1,5 +1,6 @@
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, useStdout } from "ink";
 import { useEffect, useState } from "react";
+import { renderUnicodeCompact } from "uqr";
 import { formatEta } from "../../format.js";
 import type {
   PairConfirmResult,
@@ -33,6 +34,8 @@ export function PairScreen(props: ScreenProps) {
   const { conn, active, say, refresh, setCapture } = props;
   const [stage, setStage] = useState<Stage>({ kind: "menu" });
   const typing = stage.kind === "code" || stage.kind === "peer";
+  const { stdout } = useStdout();
+  const tall = (stdout.rows ?? 24) >= 34;
 
   useEffect(() => {
     setCapture(active && typing);
@@ -209,6 +212,12 @@ export function PairScreen(props: ScreenProps) {
           <Text>Device ID</Text>
           <Text dimColor>{clean(stage.start.endpointId)}</Text>
           <Text dimColor>Give the other person both. They enter them under “Enter a code”.</Text>
+          {tall ? (
+            <Box flexDirection="column" marginTop={1}>
+              <Text dimColor>Or scan with a device that reads arc pairing links:</Text>
+              <Text>{renderUnicodeCompact(stage.start.uri, { border: 1 })}</Text>
+            </Box>
+          ) : null}
           <Text>
             {stage.status === "awaiting_peer"
               ? `${clean(stage.peer, "Someone")} is connecting…`

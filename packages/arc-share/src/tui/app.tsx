@@ -8,6 +8,7 @@ import { HistoryScreen } from "./screens/history.js";
 import { HomeScreen } from "./screens/home.js";
 import { OffersScreen } from "./screens/offers.js";
 import { PairScreen } from "./screens/pair.js";
+import { SettingsScreen } from "./screens/settings.js";
 import { ShareScreen } from "./screens/share.js";
 import { TransfersScreen } from "./screens/transfers.js";
 import type { ScreenProps } from "./types.js";
@@ -22,23 +23,46 @@ interface ScreenDef {
 const SCREENS: readonly ScreenDef[] = [
   { key: "1", title: "Home", hint: "", Component: HomeScreen },
   { key: "2", title: "Share", hint: "", Component: ShareScreen },
-  { key: "3", title: "Transfers", hint: "p pause/resume · x cancel", Component: TransfersScreen },
-  { key: "4", title: "Offers", hint: "a accept · d decline", Component: OffersScreen },
+  {
+    key: "3",
+    title: "Transfers",
+    hint: "p pause/resume · x cancel · g play while you wait",
+    Component: TransfersScreen,
+  },
+  {
+    key: "4",
+    title: "Offers",
+    hint: "a accept · s choose files · d decline",
+    Component: OffersScreen,
+  },
   { key: "5", title: "Contacts", hint: "", Component: ContactsScreen },
   { key: "6", title: "Pair", hint: "", Component: PairScreen },
   { key: "7", title: "History", hint: "r reload", Component: HistoryScreen },
   { key: "8", title: "Doctor", hint: "r run again", Component: DoctorScreen },
+  { key: "9", title: "Settings", hint: "Space change", Component: SettingsScreen },
 ];
 
 const SHARE = SCREENS.findIndex((screen) => screen.title === "Share");
 
-export function App(props: { conn: IpcConnectionLike; version: string; sharePaths?: string[] }) {
+export function App(props: {
+  conn: IpcConnectionLike;
+  version: string;
+  sharePaths?: string[];
+  onGame?: () => void;
+}) {
   const { exit } = useApp();
   const { snapshot, refresh } = useDaemon(props.conn);
   const sharePaths = props.sharePaths ?? [];
   const [index, setIndex] = useState(sharePaths.length > 0 ? SHARE : 0);
   const [message, setMessage] = useState("");
   const [capturing, setCapturing] = useState(false);
+  const { onGame } = props;
+  const playGame = useCallback(() => {
+    if (onGame) {
+      onGame();
+      exit();
+    }
+  }, [onGame, exit]);
   const say = useCallback((text: string) => setMessage(text), []);
   const setCapture = useCallback((on: boolean) => setCapturing(on), []);
 
@@ -113,6 +137,7 @@ export function App(props: { conn: IpcConnectionLike; version: string; sharePath
             refresh={refresh}
             setCapture={setCapture}
             sharePaths={sharePaths}
+            playGame={playGame}
           />
         ) : null,
       )}

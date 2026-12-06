@@ -14,7 +14,7 @@ import {
   type JsonRpcResponse,
   type JsonValue,
 } from "./ipc-types.js";
-import { type SpawnedDaemon, spawnDaemonProcess } from "./spawn-daemon.js";
+import { daemonLogPath, type SpawnedDaemon, spawnDaemonProcess } from "./spawn-daemon.js";
 
 export const MAX_IPC_LINE_BYTES = 1_048_576;
 
@@ -231,7 +231,7 @@ export class IpcClient {
       if (options.spawnDaemon) {
         options.spawnDaemon(binPath, daemonArgs, env);
       } else {
-        spawned = spawnDaemonProcess(binPath, daemonArgs, env);
+        spawned = spawnDaemonProcess(binPath, daemonArgs, env, daemonLogPath(endpoint));
       }
 
       // The first start creates the device identity, which is deliberately slow.

@@ -4,6 +4,7 @@ import { Box, Text, useInput } from "ink";
 import { useEffect, useState } from "react";
 import type { SendResult } from "../../generated/ipc.js";
 import { NO_TIMEOUT } from "../../runtime.js";
+import { parseBool } from "../../settings.js";
 import { type BrowserEntry, listDirectory } from "../file-browser.js";
 import { useSelection } from "../list-keys.js";
 import { useTextInput } from "../text-input.js";
@@ -100,6 +101,13 @@ function Picker(
 ) {
   const [entries, setEntries] = useState<BrowserEntry[] | undefined>();
   const [hidden, setHidden] = useState(false);
+  const { conn } = props;
+  useEffect(() => {
+    conn
+      .call<{ value?: string }>("config.get", { key: "ui.show-hidden" })
+      .then((got) => setHidden(parseBool(got.value, false)))
+      .catch(() => undefined);
+  }, [conn]);
   const [problem, setProblem] = useState<string | undefined>();
   const selected = useSelection(entries?.length ?? 0, props.active);
   const current = entries?.[selected];

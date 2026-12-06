@@ -14,4 +14,6 @@ export interface ScreenProps {
   setCapture: (on: boolean) => void;
   /** Paths from `arc <path>`; the Share screen starts from them. */
   sharePaths: string[];
+  /** Leaves the interface for a game while files move, then comes back. */
+  playGame: () => void;
 }

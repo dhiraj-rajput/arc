@@ -1,22 +1,43 @@
 import { Box, Text, useInput } from "ink";
+import { useState } from "react";
 import { formatBytes, formatEta } from "../../format.js";
+import type { OfferManifestResult } from "../../generated/ipc.js";
 import { useSelection } from "../list-keys.js";
 import type { ScreenProps } from "../types.js";
 import { clean, Empty, Row } from "../widgets.js";
 
-export function OffersScreen({ snapshot, conn, active, say, refresh }: ScreenProps) {
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function OffersScreen(props: ScreenProps) {
+  const { snapshot, conn, active, say, refresh } = props;
   const { offers, loaded } = snapshot;
-  const selected = useSelection(offers.length, active);
+  const [manifest, setManifest] = useState<OfferManifestResult | undefined>();
+  const selected = useSelection(offers.length, active && manifest === undefined);
   const current = offers[selected];
 
-  const respond = async (method: "offers.accept" | "offers.decline", offerId: string) => {
+  const respond = async (
+    method: "offers.accept" | "offers.decline",
+    offerId: string,
+    selection?: number[],
+  ) => {
     try {
-      await conn.call(method, { offerId });
+      await conn.call(method, { offerId, ...(selection ? { selection } : {}) });
       say(method === "offers.accept" ? "Accepted. The download is starting." : "Declined.");
     } catch (err) {
-      say(`${method} failed: ${err instanceof Error ? err.message : String(err)}`);
+      say(`${method} failed: ${message(err)}`);
     }
+    setManifest(undefined);
     refresh();
+  };
+
+  const openManifest = async (offerId: string) => {
+    try {
+      setManifest(await conn.call<OfferManifestResult>("offers.manifest", { offerId }));
+    } catch (err) {
+      say(`offers.manifest failed: ${message(err)}`);
+    }
   };
 
   useInput(
@@ -28,11 +49,24 @@ export function OffersScreen({ snapshot, conn, active, say, refresh }: ScreenPro
         void respond("offers.accept", current.offerId);
       } else if (input === "d") {
         void respond("offers.decline", current.offerId);
+      } else if (input === "s") {
+        void openManifest(current.offerId);
       }
     },
-    { isActive: active },
+    { isActive: active && manifest === undefined },
   );
 
+  if (manifest) {
+    return (
+      <Chooser
+        manifest={manifest}
+        active={active}
+        onCancel={() => setManifest(undefined)}
+        onAccept={(selection) => void respond("offers.accept", manifest.offerId, selection)}
+        say={say}
+      />
+    );
+  }
   if (offers.length === 0) {
     return <Empty loaded={loaded} text="No offers are waiting." />;
   }
@@ -63,6 +97,69 @@ export function OffersScreen({ snapshot, conn, active, say, refresh }: ScreenPro
           )}
         </Box>
       ))}
+    </Box>
+  );
+}
+
+/** Lets the receiver take only some of the files an offer lists. */
+function Chooser(props: {
+  manifest: OfferManifestResult;
+  active: boolean;
+  onCancel: () => void;
+  onAccept: (selection: number[]) => void;
+  say: (text: string) => void;
+}) {
+  const { manifest } = props;
+  const [marked, setMarked] = useState<Set<number>>(
+    () => new Set(manifest.names.map((_, index) => index)),
+  );
+  const cursor = useSelection(manifest.names.length, props.active);
+
+  useInput(
+    (input, key) => {
+      if (key.escape) {
+        props.onCancel();
+      } else if (input === " ") {
+        setMarked((previous) => {
+          const next = new Set(previous);
+          if (!next.delete(cursor)) {
+            next.add(cursor);
+          }
+          return next;
+        });
+      } else if (input === "a") {
+        setMarked(new Set(manifest.names.map((_, index) => index)));
+      } else if (key.return) {
+        if (marked.size === 0) {
+          props.say("Mark at least one file, or press Esc to go back.");
+        } else {
+          props.onAccept([...marked].sort((a, b) => a - b));
+        }
+      }
+    },
+    { isActive: props.active },
+  );
+
+  return (
+    <Box flexDirection="column">
+      <Text bold>
+        Files from {clean(manifest.fromLabel, "unknown sender")} ({manifest.fileCount} in total,{" "}
+        {formatBytes(manifest.totalBytes)})
+      </Text>
+      {manifest.names.map((name, index) => (
+        <Row key={`${index}-${name}`} selected={index === cursor}>
+          {marked.has(index) ? "[x]" : "[ ]"} {clean(name)}
+        </Row>
+      ))}
+      {manifest.namesComplete ? null : (
+        <Text dimColor>
+          The sender listed only {manifest.names.length} of {manifest.fileCount} names; you can pick
+          among those.
+        </Text>
+      )}
+      <Box marginTop={1}>
+        <Text dimColor>Space mark · a mark all · Enter accept the marked files · Esc back</Text>
+      </Box>
     </Box>
   );
 }

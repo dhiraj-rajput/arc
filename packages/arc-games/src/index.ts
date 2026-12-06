@@ -16,6 +16,7 @@ export {
   type FrameRenderer,
   type RendererOptions,
 } from "./renderer.js";
+export { type GameName, type PlayFlags, playGame } from "./runner.js";
 export {
   addScore,
   bestScore,

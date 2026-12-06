@@ -385,4 +385,98 @@ describe("terminal interface", () => {
     expect(ui.calls).toContainEqual({ method: "send", params: { paths: ["/data/photos"] } });
     expect(ui.stdout.text).toContain("arc1_abcdef");
   });
+
+  it("takes only the marked files from an offer", async () => {
+    const ui = show({
+      "offers.manifest": {
+        offerId: offer.offerId,
+        fromLabel: "Maya",
+        state: "pending",
+        fileCount: 2,
+        totalBytes: 3_145_728,
+        names: ["holiday.jpg", "notes.txt"],
+        namesComplete: true,
+        expiresAtUnix: offer.expiresAtUnix,
+      },
+    });
+    await until(() => ui.stdout.text.includes("Contacts (1)"));
+    await ui.press("4");
+    await ui.press("s");
+    expect(ui.stdout.text).toContain("holiday.jpg");
+    await ui.press("j");
+    await ui.press(" ");
+    await ui.press("\r");
+    expect(ui.calls).toContainEqual({
+      method: "offers.accept",
+      params: { offerId: offer.offerId, selection: [0] },
+    });
+  });
+
+  it("changes a setting with the stored version", async () => {
+    const ui = show({
+      "config.get": () => ({ key: "ui.show-hidden", version: 3, value: "false" }),
+      "config.set": { key: "ui.show-hidden", version: 4 },
+    });
+    await until(() => ui.stdout.text.includes("Contacts (1)"));
+    await ui.press("9");
+    await until(() => ui.stdout.text.includes("ui.show-hidden"));
+    await ui.press(" ");
+    expect(ui.calls).toContainEqual({
+      method: "config.set",
+      params: { key: "ui.show-hidden", value: "true", expectedVersion: 3 },
+    });
+  });
+
+  it("shows a pairing QR code when the terminal is tall enough", async () => {
+    const ui = show({
+      "pair.start": {
+        code: "123456",
+        uri: "arc-pair://v1?x=1",
+        endpointId: "ef".repeat(32),
+        listenAddrs: [],
+        expiresAtUnix: Math.floor(Date.now() / 1000) + 300,
+      },
+      "pair.status": { status: "waiting", sasWords: [] },
+    });
+    ui.stdout.rows = 40;
+    await until(() => ui.stdout.text.includes("Contacts (1)"));
+    await ui.press("6");
+    await ui.press("h");
+    expect(ui.stdout.text).toContain("scan with a device");
+    expect(ui.stdout.text).toMatch(/[▀▄█]/);
+  });
+
+  it("leaves for the Waiting Room when g is pressed on Transfers", async () => {
+    let played = 0;
+    const daemon = fakeDaemon({
+      "transfers.list": { transfers: [transfer] },
+      "offers.list": { offers: [] },
+      "contacts.list": { contacts: [] },
+      "contacts.presence": { contacts: [] },
+    });
+    const stdout = new FakeStdout();
+    const stdin = fakeStdin();
+    const instance = render(
+      <App
+        conn={daemon.conn}
+        version="9.9.9"
+        onGame={() => {
+          played += 1;
+        }}
+      />,
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        exitOnCtrlC: false,
+        debug: true,
+      },
+    );
+    open.push(instance);
+    await wait(100);
+    stdin.write("3");
+    await wait(60);
+    stdin.write("g");
+    await wait(80);
+    expect(played).toBe(1);
+  });
 });

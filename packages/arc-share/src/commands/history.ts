@@ -63,11 +63,25 @@ export async function runHistoryCommand(run: Invocation): Promise<ExitCode> {
     limit = parsedLimit;
   }
 
-  const params: HistoryParams = limit !== undefined ? { limit } : {};
+  const search = typeof values.search === "string" ? values.search.trim().toLowerCase() : "";
+  // A search looks through everything the daemon keeps, not just the newest rows.
+  const params: HistoryParams = search ? {} : limit !== undefined ? { limit } : {};
   const client = await run.connect();
   try {
     await client.handshake(version);
-    const result = await client.call<HistoryResult, HistoryParams>("history", params);
+    const found = await client.call<HistoryResult, HistoryParams>("history", params);
+    const matches = search
+      ? found.entries.filter((entry) =>
+          [
+            entry.peerOrTicket,
+            entry.destPath,
+            entry.transferId,
+            entry.status,
+            entry.direction,
+          ].some((field) => field.toLowerCase().includes(search)),
+        )
+      : found.entries;
+    const result = { ...found, entries: limit !== undefined ? matches.slice(0, limit) : matches };
     if (jsonFlag) {
       writeNdjson(stdout, {
         type: "result",
@@ -76,7 +90,7 @@ export async function runHistoryCommand(run: Invocation): Promise<ExitCode> {
         entries: result.entries,
       });
     } else if (result.entries.length === 0) {
-      stdout.write("No transfer history.\n");
+      stdout.write(search ? "No history matches that search.\n" : "No transfer history.\n");
     } else {
       for (const entry of result.entries) {
         stdout.write(

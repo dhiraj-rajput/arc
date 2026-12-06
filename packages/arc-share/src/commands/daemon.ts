@@ -1,9 +1,11 @@
+import fs from "node:fs";
 import path from "node:path";
 import { isDaemonNotRunning, stopDaemon } from "../daemon-control.js";
 import { sanitizeTerminalText } from "../escape.js";
 import type { DaemonServiceParams, DaemonServiceResult, StatusResult } from "../ipc-types.js";
 import { writeNdjson } from "../output.js";
 import { EXIT_CODES, type ExitCode } from "../runtime.js";
+import { daemonLogPath } from "../spawn-daemon.js";
 import { type DaemonCommandContext, type Invocation, withDaemon } from "./context.js";
 
 /** `arc daemon start|stop|status|install|uninstall`. */
@@ -16,11 +18,16 @@ export async function runDaemonCommand(run: Invocation): Promise<ExitCode> {
     action !== "stop" &&
     action !== "status" &&
     action !== "install" &&
-    action !== "uninstall"
+    action !== "uninstall" &&
+    action !== "logs"
   ) {
     return run.usageError(
-      'daemon requires an action: "start", "stop", "status", "install", or "uninstall".',
+      'daemon requires an action: "start", "stop", "status", "install", or "uninstall", or "logs".',
     );
+  }
+
+  if (action === "logs") {
+    return runDaemonLogs(run);
   }
 
   if (action === "install" || action === "uninstall") {
@@ -157,4 +164,58 @@ async function runDaemonServiceCommand(
     ctx.stdout.write(`${sanitizeTerminalText(res.action)}: ${sanitizeTerminalText(res.detail)}\n`);
   }
   return 0;
+}
+
+const DEFAULT_LOG_LINES = 50;
+
+/** `arc daemon logs [-n N] [--follow]`: what the daemon that `arc` started has written. */
+async function runDaemonLogs(run: Invocation): Promise<ExitCode> {
+  const file = daemonLogPath(run.endpoint);
+  const raw = typeof run.values.lines === "string" ? run.values.lines.trim() : undefined;
+  const count = raw === undefined ? DEFAULT_LOG_LINES : Number(raw);
+  if (!Number.isInteger(count) || count < 0) {
+    return run.usageError("--lines must be a non-negative integer.");
+  }
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    run.stdout.write(
+      "No log yet. Logs exist for a daemon that arc started; a service keeps its own.\n",
+    );
+    return EXIT_CODES.OK;
+  }
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") {
+    lines.pop();
+  }
+  for (const line of count === 0 ? [] : lines.slice(-count)) {
+    run.stdout.write(`${sanitizeTerminalText(line)}\n`);
+  }
+  if (!run.values.follow) {
+    return EXIT_CODES.OK;
+  }
+  // Keep printing what is appended until the user interrupts.
+  let offset = Buffer.byteLength(text);
+  const timer = setInterval(() => {
+    try {
+      const size = fs.statSync(file).size;
+      if (size < offset) {
+        offset = 0;
+      }
+      if (size > offset) {
+        const fd = fs.openSync(file, "r");
+        const chunk = Buffer.alloc(size - offset);
+        fs.readSync(fd, chunk, 0, chunk.length, offset);
+        fs.closeSync(fd);
+        offset = size;
+        run.stdout.write(sanitizeTerminalText(chunk.toString("utf8"), 100_000));
+      }
+    } catch {
+      // The file may be rotated between checks.
+    }
+  }, 500);
+  await new Promise<void>((resolve) => process.once("SIGINT", resolve));
+  clearInterval(timer);
+  return EXIT_CODES.OK;
 }

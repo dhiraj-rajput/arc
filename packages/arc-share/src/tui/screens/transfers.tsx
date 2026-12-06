@@ -7,7 +7,7 @@ import { Bar, clean, Empty, Row } from "../widgets.js";
 
 const FINISHED = ["complete", "failed", "cancelled"];
 
-export function TransfersScreen({ snapshot, conn, active, say, refresh }: ScreenProps) {
+export function TransfersScreen({ snapshot, conn, active, say, refresh, playGame }: ScreenProps) {
   const { transfers, loaded } = snapshot;
   const selected = useSelection(transfers.length, active);
   const [confirmCancel, setConfirmCancel] = useState<string | undefined>();
@@ -25,6 +25,10 @@ export function TransfersScreen({ snapshot, conn, active, say, refresh }: Screen
 
   useInput(
     (input) => {
+      if (input === "g") {
+        playGame();
+        return;
+      }
       if (!current) {
         return;
       }
