@@ -4,6 +4,7 @@ mod control;
 mod fetch;
 mod offers;
 mod outcome;
+mod resume;
 mod send;
 mod tracked;
 mod upload;
@@ -39,6 +40,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 pub use outcome::{GetOutcome, OfferAction, SendOutcome, SendOutcomeState, VerifyOutcome};
+pub use resume::InterruptedDownload;
 pub use upload::UploadReport;
 
 /// Maximum display width applied to remote untrusted strings in events/logs.

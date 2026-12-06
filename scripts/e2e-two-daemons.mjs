@@ -372,6 +372,23 @@ check("a download survives kill -9 of the receiving daemon", async () => {
   sameFile(run.src, run.received);
 });
 
+check("a killed daemon restarts its download by itself", async () => {
+  const run = await startInterruptibleGet("restarted");
+  // Pausing proves the download is running; resuming puts it back as a running one.
+  await onceRunning(["pause", run.transferId]);
+  await onceRunning(["resume", run.transferId]);
+  const { pid } = await ok(bob, ["daemon", "status"]);
+  process.kill(pid, "SIGKILL");
+  await run.download;
+  await ok(bob, ["daemon", "start", "--lan-only"]);
+  for (let i = 0; i < 600 && !fs.existsSync(run.received); i += 1) {
+    await sleep(1_000);
+  }
+  assert(fs.existsSync(run.received), "download did not restart after the daemon came back");
+  await sleep(500);
+  sameFile(run.src, run.received);
+});
+
 const isAlive = (pid) => {
   try {
     process.kill(pid, 0);

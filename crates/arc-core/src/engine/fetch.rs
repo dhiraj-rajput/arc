@@ -70,9 +70,12 @@ where
             Err(rx) => return await_in_flight(rx).await,
         };
 
+        self.persist_resume(&transfer_id, &ticket, encoded_ticket, &safe_rel, out_dir);
+        let resume_id = transfer_id.clone();
         let result = self
             .execute_ticket_fetch(transfer_id, ticket, safe_rel, out_dir)
             .await;
+        self.drop_resume(&resume_id);
 
         let outcome = match &result {
             Ok(ok) => InFlightOutcome::Ok(ok.clone()),

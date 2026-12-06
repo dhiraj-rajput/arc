@@ -693,6 +693,8 @@ async fn engine_pause_resume_cancel_edges() {
             paused: false,
             created_at_unix: 9_000,
             updated_at_unix: 10_000,
+            ticket: None,
+            out_dir: None,
         })
         .unwrap();
 
@@ -759,4 +761,43 @@ async fn verify_received_file_and_telemetry_error_edges() {
             ))
         ));
     }
+}
+
+#[tokio::test]
+async fn interrupted_downloads_lists_only_running_ones_with_a_ticket() {
+    use arc_storage::ResumeRecord;
+
+    let dir = TestDir::new("interrupted-downloads");
+    let store = Arc::new(ArcStore::open(dir.path().join("arc.redb")).unwrap());
+    let engine = make_engine(0x73).with_store(Arc::clone(&store));
+    let record = |id: &str, paused: bool, ticket: Option<&str>| ResumeRecord {
+        transfer_id: id.to_owned(),
+        root_hash: [0x33; 32],
+        peer_id: "peer-73".to_owned(),
+        file_name: "out.bin".to_owned(),
+        total_bytes: 4096,
+        chunk_size: 0,
+        chunk_count: 0,
+        bitfield_bytes: Vec::new(),
+        temp_path: dir.path().join("p.partial"),
+        dest_path: dir.path().join("out.bin"),
+        paused,
+        created_at_unix: 1,
+        updated_at_unix: 1,
+        ticket: ticket.map(str::to_owned),
+        out_dir: ticket.map(|_| dir.path().to_path_buf()),
+    };
+    for rec in [
+        record("running", false, Some("arc1_running")),
+        record("paused", true, Some("arc1_paused")),
+        record("no-ticket", false, None),
+    ] {
+        store.upsert_resume(&rec).unwrap();
+    }
+
+    let found = engine.interrupted_downloads();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].transfer_id, "running");
+    assert_eq!(found[0].ticket, "arc1_running");
+    assert_eq!(found[0].out_dir, dir.path());
 }

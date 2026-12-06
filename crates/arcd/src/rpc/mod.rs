@@ -56,7 +56,7 @@ use social::{
     handle_pair_start, handle_pair_status, handle_whoami,
 };
 pub use transfer::accept_offer_and_quarantine;
-pub(crate) use transfer::deliver_offer;
+pub(crate) use transfer::{deliver_offer, resume_interrupted_downloads};
 use transfer::{
     handle_cancel, handle_doctor, handle_get, handle_history, handle_pause, handle_recv,
     handle_resume, handle_send, handle_verify,

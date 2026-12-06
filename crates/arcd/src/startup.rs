@@ -147,6 +147,8 @@ pub async fn start_daemon_with_store(
         upload: spawn_upload_pump(&ctx, &shutdown_notify),
     };
 
+    crate::rpc::resume_interrupted_downloads(&ctx);
+
     info!(
         version = env!("CARGO_PKG_VERSION"),
         endpoint_id = %transport.endpoint_id_hex(),

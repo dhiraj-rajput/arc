@@ -13,8 +13,8 @@ pub mod traits;
 
 pub use arc_storage::{ArcStore, HistoryFile, HistoryRecord, HistoryStatus};
 pub use engine::{
-    ArcEngine, DISPLAY_WIDTH_CAP, GetOutcome, OfferAction, SendOutcome, SendOutcomeState,
-    UploadReport, VerifyOutcome, parse_endpoint_id,
+    ArcEngine, DISPLAY_WIDTH_CAP, GetOutcome, InterruptedDownload, OfferAction, SendOutcome,
+    SendOutcomeState, UploadReport, VerifyOutcome, parse_endpoint_id,
 };
 pub use error::CoreError;
 pub use outbox::{

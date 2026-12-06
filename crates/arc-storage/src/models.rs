@@ -36,6 +36,13 @@ pub struct ResumeRecord {
     pub created_at_unix: u64,
     /// Unix timestamp (seconds) of the last persisted update.
     pub updated_at_unix: u64,
+    /// The share ticket this download was started from. A record that has one is restarted
+    /// when the daemon starts again (older records do not have it).
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// The folder the download is published into, used when it is restarted.
+    #[serde(default)]
+    pub out_dir: Option<PathBuf>,
 }
 
 impl ResumeRecord {

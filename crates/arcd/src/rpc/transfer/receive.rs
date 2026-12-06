@@ -285,3 +285,32 @@ pub async fn accept_offer_and_quarantine(
         .await;
     Ok(outcome)
 }
+
+/// Starts the downloads that were running when the daemon last stopped.
+///
+/// Each one runs in its own task, so a slow or unreachable sender never holds up startup.
+/// Blocks already stored are reused, so only the missing data is fetched again.
+pub(crate) fn resume_interrupted_downloads(ctx: &Arc<DaemonContext>) {
+    for download in ctx.engine.interrupted_downloads() {
+        let ctx = Arc::clone(ctx);
+        tokio::spawn(async move {
+            let _guard = ctx.enter_transfer();
+            match ctx
+                .engine
+                .get_by_ticket(&download.ticket, &download.out_dir)
+                .await
+            {
+                Ok(outcome) => {
+                    ctx.record_completed_transfer();
+                    apply_quarantine_to_transfer(&ctx, &outcome.transfer_id, "ticket", false);
+                    notify_get_done(&ctx, &outcome).await;
+                }
+                Err(err) => {
+                    // An expired or unusable ticket would otherwise be retried at every start.
+                    let _ = ctx.store.remove_resume(&download.transfer_id);
+                    warn!(error = %err, "could not restart an interrupted download");
+                }
+            }
+        });
+    }
+}

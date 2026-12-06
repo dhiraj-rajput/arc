@@ -451,6 +451,8 @@ fn seed_store_for_reconcile_and_janitor(data_dir: &Path, dl_dir: &Path) -> Seede
                 paused: false,
                 created_at_unix: now_unix,
                 updated_at_unix: now_unix,
+                ticket: None,
+                out_dir: None,
             })
             .unwrap();
     }

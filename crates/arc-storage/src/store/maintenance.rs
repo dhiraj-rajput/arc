@@ -107,7 +107,7 @@ impl ArcStore {
                     append_and_prune_history(&mut history_table, &history_rec, now_unix)?;
                     let _ = resume_table.remove(rec.transfer_id.as_str())?;
                     report.promoted.push(rec.transfer_id);
-                } else if !rec.temp_path.exists() {
+                } else if rec.ticket.is_none() && !rec.temp_path.exists() {
                     let _ = resume_table.remove(rec.transfer_id.as_str())?;
                     report.orphaned.push(rec.transfer_id);
                 } else {

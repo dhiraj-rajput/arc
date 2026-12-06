@@ -44,6 +44,8 @@ fn sample_resume(
         paused: false,
         created_at_unix: 1_700_000_000,
         updated_at_unix: 1_700_000_000,
+        ticket: None,
+        out_dir: None,
     }
 }
 
