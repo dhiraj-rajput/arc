@@ -80,6 +80,21 @@ Kept because the roadmap needs them. Either connect them or delete them when the
 - Peer path probing: `probe_peer_path`, `peer_path_info` (`doctor --peer`, Phase 3).
 - `register_transfer_source`.
 
+## Closing the partial items
+
+None of these can be closed by more code alone; each needs a run that has not happened.
+
+| Item | Evidence needed | Effort |
+|---|---|---|
+| Phase 1: LAN transfer | 1 GiB between two physical machines with no internet | About 30 minutes, needs a second machine |
+| Phase 2: Gate G1 | Benchmark on real hardware, including the small-file target | Half a day |
+| Phase 2: resume records | Wire `upsert_resume` into the daemon, test that a resume re-fetches nothing verified | About a day |
+| Phase 3: direct path | A transfer that reports a direct route between two networks, via IPv6 or an own relay | Needs an own relay or a public IPv6 host |
+| Phase 3: relay kit | `infra/relay/bootstrap-vm.sh` on a real VM, and throughput measured | Half a day plus an AWS account |
+| Phase 4: notifications | Wire them to offers; Windows and macOS helpers | 2 to 3 days |
+| Windows and macOS | Native Rust tests, MSVC build, macOS and ARM builds | Needs the branch pushed so CI can run |
+| Phase 5 | Ink TUI, completions, `config`, `daemon logs`, history search | About 2 weeks (estimate) |
+
 ## What comes next
 
 1. **Finish verification:** the items under "Not tested yet".
