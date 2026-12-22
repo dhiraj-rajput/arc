@@ -224,22 +224,16 @@ async function runArcTransferSeries({
       execIn(recvSvc, `rm -rf '${outDir}' && mkdir -p '${outDir}'`, env);
 
       const tTotal0 = Date.now();
-      const sendRes = arcCmd(senderSvc, tag, ["send", `'${srcPath}'`, "--json"], env, {
+      const sendRes = arcCmd(senderSvc, tag, ["send", srcPath], env, {
         timeoutMs: 180_000,
       });
       const ticket = sendRes.events.find((e) => e.ticket)?.ticket;
       assert(ticket, `arc send failed for ${tag} run ${i}`);
 
       const tXfer0 = Date.now();
-      const getRes = arcCmd(
-        recvSvc,
-        tag,
-        ["get", `'${ticket}'`, "--out", `'${outDir}'`, "--json"],
-        env,
-        {
-          timeoutMs: 240_000,
-        },
-      );
+      const getRes = arcCmd(recvSvc, tag, ["get", ticket, "--out", outDir], env, {
+        timeoutMs: 240_000,
+      });
       const xferSecs = Math.max((Date.now() - tXfer0) / 1000, 0.001);
       const totalSecs = Math.max((Date.now() - tTotal0) / 1000, 0.001);
 
