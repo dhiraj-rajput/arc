@@ -1,6 +1,12 @@
 name: Nightly Fuzz, SBOM & Soak
 
 on:
+  push:
+    branches: [main, refactor/modularity]
+    paths:
+      - "fuzz/**"
+      - "scripts/soak-runner.mjs"
+      - ".github/workflows/fuzz-nightly.yml"
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
