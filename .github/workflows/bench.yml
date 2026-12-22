@@ -21,22 +21,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-bench
+
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-bloat
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       - name: Build release arcd & arc-bench
-        run: cargo build --release -p arcd -p arc-bench
+        run: cargo build --release --locked -p arcd -p arc-bench
 
       - name: Build arc-share CLI
         run: |
@@ -47,8 +55,7 @@ jobs:
         run: |
           mkdir -p bench-out
           stat -c '%s bytes  %n' target/release/arcd | tee bench-out/arcd-size.txt
-          cargo install cargo-bloat --locked
-          cargo bloat --release -p arcd --crates -n 25 | tee bench-out/arcd-bloat.txt
+          cargo bloat --release --locked -p arcd --crates -n 25 | tee bench-out/arcd-bloat.txt
 
       - name: Run micro-benchmarks
         run: |
