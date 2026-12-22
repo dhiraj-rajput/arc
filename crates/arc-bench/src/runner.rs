@@ -8,8 +8,10 @@ use iroh_blobs::{api::downloader::Downloader, store::fs::FsStore};
 use tempfile::TempDir;
 
 use super::{
-    BenchmarkReport, Config, MIB, RunMetrics, RunTimings, StackKind, WorkloadFileSpec, WorkloadKind,
-    arc_stack::run_arc_once, build_report, build_workload_specs,
+    BenchmarkReport, Config, MIB, RunMetrics, RunTimings, StackKind, WorkloadFileSpec,
+    WorkloadKind,
+    arc_stack::run_arc_once,
+    build_report, build_workload_specs,
     export::{export_collection, export_large, verify_blake3_files},
     generate_workload_files,
     stage::{stage_collection, stage_large},

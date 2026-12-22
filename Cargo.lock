@@ -164,11 +164,16 @@ name = "arc-bench"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arc-core",
+ "arc-proto",
  "arc-safety",
+ "arc-storage",
+ "arc-transport-iroh",
  "blake3",
  "iroh",
  "iroh-blobs",
  "noq-proto",
+ "postcard",
  "serde",
  "serde_json",
  "tempfile",

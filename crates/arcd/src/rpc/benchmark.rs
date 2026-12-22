@@ -64,7 +64,11 @@ fn parse_bench_params(params: &BenchmarkParams) -> Result<ParsedBench, String> {
         "large" => BenchWorkload::Large,
         "small" => BenchWorkload::Small,
         "mixed" => BenchWorkload::Mixed,
-        other => return Err(format!("invalid workload `{other}` (expected large|small|mixed)")),
+        other => {
+            return Err(format!(
+                "invalid workload `{other}` (expected large|small|mixed)"
+            ));
+        }
     };
     let size_mb = params.size_mb.unwrap_or(DEFAULT_SIZE_MB);
     if size_mb == 0 || size_mb > MAX_SIZE_MB {
@@ -72,7 +76,9 @@ fn parse_bench_params(params: &BenchmarkParams) -> Result<ParsedBench, String> {
     }
     let small_count = params.small_count.unwrap_or(DEFAULT_SMALL_COUNT);
     if small_count == 0 || small_count > MAX_SMALL_COUNT {
-        return Err(format!("smallCount must be between 1 and {MAX_SMALL_COUNT}"));
+        return Err(format!(
+            "smallCount must be between 1 and {MAX_SMALL_COUNT}"
+        ));
     }
     let runs = params.runs.unwrap_or(DEFAULT_RUNS);
     if runs == 0 || runs > MAX_RUNS {

@@ -103,7 +103,11 @@ mod tests {
         let report = run_micro_benchmarks();
         assert_eq!(report.benchmarks.len(), 8);
         for entry in &report.benchmarks {
-            assert!(entry.ops_per_sec > 0.0, "non-positive rate for {}", entry.name);
+            assert!(
+                entry.ops_per_sec > 0.0,
+                "non-positive rate for {}",
+                entry.name
+            );
         }
     }
 

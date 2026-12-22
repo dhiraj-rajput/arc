@@ -113,7 +113,9 @@ where
                 opts.advertise = parse_bool(&val, "--advertise")?;
             }
             "--cc" => {
-                let val = iter.next().ok_or_else(|| anyhow!("missing value for --cc"))?;
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow!("missing value for --cc"))?;
                 opts.congestion_controller = Some(parse_cc(&val)?);
             }
             _ => {

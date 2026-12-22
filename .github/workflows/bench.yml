@@ -46,7 +46,7 @@ jobs:
       - name: Binary size & cargo-bloat breakdown
         run: |
           mkdir -p bench-out
-          ls -lh target/release/arcd | tee bench-out/arcd-size.txt
+          stat -c '%s bytes  %n' target/release/arcd | tee bench-out/arcd-size.txt
           cargo install cargo-bloat --locked
           cargo bloat --release -p arcd --crates -n 25 | tee bench-out/arcd-bloat.txt
 
@@ -87,13 +87,14 @@ jobs:
             echo ""
             echo "### Loopback Benchmarks (Full Arc Stack vs Raw iroh-blobs)"
             echo '```'
-            node -e '
-              const fs = require("node:fs");
-              for (const f of ["raw-large-cubic.json","arc-large-cubic.json","arc-large-bbr.json","arc-small-1000.json","arc-mixed.json"]) {
-                const r = JSON.parse(fs.readFileSync("bench-out/" + f, "utf8"));
-                console.log(`${f.padEnd(24)} stack=${r.stack.padEnd(9)} workload=${r.workload.padEnd(5)} cc=${r.cc.padEnd(5)} xfer=${r.transfer_mb_s.median.toFixed(1)} MB/s  e2e=${r.e2e_mb_s.median.toFixed(1)} MB/s  peak_rss=${r.peak_vm_hwm_mib ? r.peak_vm_hwm_mib.toFixed(1) + " MiB" : "n/a"}`);
-              }
-            '
+            node <<'EOF'
+const fs = require("node:fs");
+for (const f of ["raw-large-cubic.json", "arc-large-cubic.json", "arc-large-bbr.json", "arc-small-1000.json", "arc-mixed.json"]) {
+  const r = JSON.parse(fs.readFileSync("bench-out/" + f, "utf8"));
+  const rss = r.peak_vm_hwm_mib ? r.peak_vm_hwm_mib.toFixed(1) + " MiB" : "n/a";
+  console.log(`${f.padEnd(24)} stack=${r.stack.padEnd(9)} workload=${r.workload.padEnd(5)} cc=${r.cc.padEnd(5)} xfer=${r.transfer_mb_s.median.toFixed(1)} MB/s  e2e=${r.e2e_mb_s.median.toFixed(1)} MB/s  peak_rss=${rss}`);
+}
+EOF
             echo '```'
             echo ""
             echo "### Micro-Benchmarks"
