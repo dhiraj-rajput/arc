@@ -16,7 +16,16 @@ use crate::error::TransportError;
 
 static EXPORT_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
+const MMAP_HASH_THRESHOLD_BYTES: u64 = 64 * 1024;
+
 pub(super) fn hash_regular_file(path: &Path) -> io::Result<[u8; 32]> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.len() >= MMAP_HASH_THRESHOLD_BYTES {
+        let mut hasher = blake3::Hasher::new();
+        if hasher.update_mmap_rayon(path).is_ok() {
+            return Ok(*hasher.finalize().as_bytes());
+        }
+    }
     let file = File::open(path)?;
     let mut hasher = blake3::Hasher::new();
     hasher.update_reader(file)?;

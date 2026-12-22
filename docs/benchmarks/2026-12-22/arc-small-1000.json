@@ -1,0 +1,89 @@
+{
+  "stack": "arc",
+  "workload": "small",
+  "cc": "cubic",
+  "tuned_windows": true,
+  "runs_requested": 3,
+  "size_mb": 256,
+  "small_count": 1000,
+  "total_files_per_run": 1000,
+  "total_bytes_per_run": 4096000,
+  "runs": [
+    {
+      "run_index": 1,
+      "files": 1000,
+      "bytes": 4096000,
+      "import_hash_secs": 0.19354611,
+      "transfer_secs": 0.313895426,
+      "export_secs": 0.0,
+      "total_wall_secs": 0.507441947,
+      "transfer_mb_s": 13.048931780229255,
+      "transfer_mib_s": 12.444431095341926,
+      "e2e_mb_s": 8.071859301769548,
+      "e2e_mib_s": 7.697924901742504,
+      "import_hash_share_pct": 38.141527546992485,
+      "vm_hwm_kib": 43240
+    },
+    {
+      "run_index": 2,
+      "files": 1000,
+      "bytes": 4096000,
+      "import_hash_secs": 0.182945127,
+      "transfer_secs": 0.283145836,
+      "export_secs": 0.0,
+      "total_wall_secs": 0.466091204,
+      "transfer_mb_s": 14.466043569152118,
+      "transfer_mib_s": 13.795894211914176,
+      "e2e_mb_s": 8.787979616109642,
+      "e2e_mib_s": 8.380870452985421,
+      "import_hash_share_pct": 39.250928880434316,
+      "vm_hwm_kib": 56216
+    },
+    {
+      "run_index": 3,
+      "files": 1000,
+      "bytes": 4096000,
+      "import_hash_secs": 0.188597139,
+      "transfer_secs": 0.290960077,
+      "export_secs": 0.0,
+      "total_wall_secs": 0.479557446,
+      "transfer_mb_s": 14.077532705629578,
+      "transfer_mib_s": 13.425381379727915,
+      "e2e_mb_s": 8.541208220547576,
+      "e2e_mib_s": 8.145530911014152,
+      "import_hash_share_pct": 39.32732993160531,
+      "vm_hwm_kib": 62192
+    }
+  ],
+  "transfer_mb_s": {
+    "median": 14.077532705629578,
+    "p95": 14.427192482799864,
+    "min": 13.048931780229255,
+    "max": 14.466043569152118
+  },
+  "transfer_mib_s": {
+    "median": 13.425381379727915,
+    "p95": 13.75884292869555,
+    "min": 12.444431095341926,
+    "max": 13.795894211914176
+  },
+  "e2e_mb_s": {
+    "median": 8.541208220547576,
+    "p95": 8.763302476553434,
+    "min": 8.071859301769548,
+    "max": 8.787979616109642
+  },
+  "e2e_mib_s": {
+    "median": 8.145530911014152,
+    "p95": 8.357336498788294,
+    "min": 7.697924901742504,
+    "max": 8.380870452985421
+  },
+  "import_hash_share_pct": {
+    "median": 39.250928880434316,
+    "p95": 39.319689826488215,
+    "min": 38.141527546992485,
+    "max": 39.32732993160531
+  },
+  "peak_vm_hwm_mib": 60.734375
+}

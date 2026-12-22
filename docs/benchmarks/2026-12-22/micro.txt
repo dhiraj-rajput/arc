@@ -1,0 +1,9 @@
+arc-bench micro-benchmarks (arc-micro):
+  proto.ticket_encode_decode     iters=20000  total=  24.16ms      1208.1 ns/op  (827768 ops/s)
+  proto.wire_offer_roundtrip     iters=20000  total=   4.76ms       238.2 ns/op  (4197311 ops/s)
+  safety.sanitize_component      iters=50000  total=   4.46ms        89.2 ns/op  (11208362 ops/s)
+  safety.sanitize_rel_path       iters=50000  total=  18.85ms       377.1 ns/op  (2651876 ops/s)
+  safety.arcignore_match         iters=50000  total= 100.42ms      2008.5 ns/op  (497887 ops/s)
+  safety.blake3_hash_16mib       iters=8      total=   4.29ms    536488.8 ns/op  (29823.6 MiB/s)
+  core.offer_policy_eval         iters=50000  total=   0.13ms         2.6 ns/op  (382681372 ops/s)
+  core.rate_estimator_update     iters=50000  total=   0.48ms         9.7 ns/op  (103211317 ops/s)

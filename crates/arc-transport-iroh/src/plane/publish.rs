@@ -121,9 +121,20 @@ fn verify_and_harden_staged(
     }
 
     let file = OpenOptions::new().read(true).write(true).open(stage)?;
-    let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(&file)?;
-    let actual_hash = *hasher.finalize().as_bytes();
+    let actual_hash = if expected_size >= 64 * 1024 {
+        let mut hasher = blake3::Hasher::new();
+        if hasher.update_mmap_rayon(stage).is_ok() {
+            *hasher.finalize().as_bytes()
+        } else {
+            let mut fallback = blake3::Hasher::new();
+            fallback.update_reader(&file)?;
+            *fallback.finalize().as_bytes()
+        }
+    } else {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update_reader(&file)?;
+        *hasher.finalize().as_bytes()
+    };
     if actual_hash != expected_hash {
         drop(file);
         let _ = fs::remove_file(stage);

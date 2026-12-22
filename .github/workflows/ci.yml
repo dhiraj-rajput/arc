@@ -270,14 +270,10 @@ jobs:
           --lan-mib 64
           --resume-mib 24
 
-  # Unified macOS verification job: runs in ONE macOS runner slot (reusing compiled arcd)
-  # on main, pull requests, and manual dispatch to avoid saturating GitHub Free's macOS pool.
+  # Unified macOS verification job: runs everything together on ONE macOS runner slot
+  # (reusing compiled arcd) so every push tests macOS without competing for 5 separate VMs.
   macos-full:
     name: macOS Full Suite (macos-latest)
-    if: >-
-      github.ref == 'refs/heads/main'
-      || github.event_name == 'pull_request'
-      || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:

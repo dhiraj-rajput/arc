@@ -1,0 +1,62 @@
+{
+  "suite": "arc-micro",
+  "benchmarks": [
+    {
+      "name": "proto.ticket_encode_decode",
+      "iterations": 20000,
+      "total_ms": 24.161372,
+      "ns_per_op": 1208.0686,
+      "ops_per_sec": 827767.5622063184
+    },
+    {
+      "name": "proto.wire_offer_roundtrip",
+      "iterations": 20000,
+      "total_ms": 4.7649550000000005,
+      "ns_per_op": 238.24775,
+      "ops_per_sec": 4197311.412174931
+    },
+    {
+      "name": "safety.sanitize_component",
+      "iterations": 50000,
+      "total_ms": 4.460955,
+      "ns_per_op": 89.2191,
+      "ops_per_sec": 11208362.334970875
+    },
+    {
+      "name": "safety.sanitize_rel_path",
+      "iterations": 50000,
+      "total_ms": 18.854578,
+      "ns_per_op": 377.09156,
+      "ops_per_sec": 2651875.8468102547
+    },
+    {
+      "name": "safety.arcignore_match",
+      "iterations": 50000,
+      "total_ms": 100.42448399999999,
+      "ns_per_op": 2008.48968,
+      "ops_per_sec": 497886.5512517844
+    },
+    {
+      "name": "safety.blake3_hash_16mib",
+      "iterations": 8,
+      "total_ms": 4.291910000000001,
+      "ns_per_op": 536488.75,
+      "ops_per_sec": 1863.9719845010727,
+      "mib_per_sec": 29823.551752017163
+    },
+    {
+      "name": "core.offer_policy_eval",
+      "iterations": 50000,
+      "total_ms": 0.130657,
+      "ns_per_op": 2.61314,
+      "ops_per_sec": 382681371.83618176
+    },
+    {
+      "name": "core.rate_estimator_update",
+      "iterations": 50000,
+      "total_ms": 0.48444299999999996,
+      "ns_per_op": 9.68886,
+      "ops_per_sec": 103211316.91447704
+    }
+  ]
+}
