@@ -87,14 +87,15 @@ jobs:
             echo ""
             echo "### Loopback Benchmarks (Full Arc Stack vs Raw iroh-blobs)"
             echo '```'
-            node <<'EOF'
-const fs = require("node:fs");
-for (const f of ["raw-large-cubic.json", "arc-large-cubic.json", "arc-large-bbr.json", "arc-small-1000.json", "arc-mixed.json"]) {
-  const r = JSON.parse(fs.readFileSync("bench-out/" + f, "utf8"));
-  const rss = r.peak_vm_hwm_mib ? r.peak_vm_hwm_mib.toFixed(1) + " MiB" : "n/a";
-  console.log(`${f.padEnd(24)} stack=${r.stack.padEnd(9)} workload=${r.workload.padEnd(5)} cc=${r.cc.padEnd(5)} xfer=${r.transfer_mb_s.median.toFixed(1)} MB/s  e2e=${r.e2e_mb_s.median.toFixed(1)} MB/s  peak_rss=${rss}`);
-}
-EOF
+            node -e '
+              const fs = require("node:fs");
+              const files = ["raw-large-cubic.json", "arc-large-cubic.json", "arc-large-bbr.json", "arc-small-1000.json", "arc-mixed.json"];
+              for (const f of files) {
+                const r = JSON.parse(fs.readFileSync("bench-out/" + f, "utf8"));
+                const rss = r.peak_vm_hwm_mib ? r.peak_vm_hwm_mib.toFixed(1) + " MiB" : "n/a";
+                console.log(f.padEnd(24) + " stack=" + r.stack.padEnd(9) + " workload=" + r.workload.padEnd(5) + " cc=" + r.cc.padEnd(5) + " xfer=" + r.transfer_mb_s.median.toFixed(1) + " MB/s  e2e=" + r.e2e_mb_s.median.toFixed(1) + " MB/s  peak_rss=" + rss);
+              }
+            '
             echo '```'
             echo ""
             echo "### Micro-Benchmarks"

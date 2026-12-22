@@ -105,7 +105,7 @@ fn write_pseudo_random_file(path: &Path, total_bytes: u64, seed: u64) -> std::io
     }
     let file = File::create(path)?;
     let mut writer = BufWriter::with_capacity(256 * 1024, file);
-    let mut buf = [0_u8; 64 * 1024];
+    let mut buf = vec![0_u8; 64 * 1024];
     let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
     let mut remaining = total_bytes;
 
@@ -176,7 +176,60 @@ fn loopback_config(data_dir: &Path, cc: CongestionControllerKind) -> IrohConfig 
     cfg
 }
 
+type BenchEngine = ArcEngine<IrohTransport, IrohTransport, SystemClock, RealFs, NoopSink>;
+
 #[allow(clippy::cast_precision_loss)]
+async fn execute_bench_transfer(
+    run_index: u32,
+    files: u32,
+    total_bytes: u64,
+    send_paths: &[std::path::PathBuf],
+    dst_dir: &Path,
+    sender_engine: &BenchEngine,
+    recv_engine: &BenchEngine,
+) -> Result<BenchmarkRunMetrics, String> {
+    let total_start = Instant::now();
+    let stage_start = Instant::now();
+    let send_outcome = sender_engine
+        .send(send_paths, None, None, true)
+        .await
+        .map_err(|e| format!("benchmark send failed: {e}"))?;
+    let stage_elapsed = stage_start.elapsed();
+    let ticket = send_outcome
+        .ticket
+        .ok_or_else(|| "benchmark send returned no ticket".to_owned())?;
+
+    let transfer_start = Instant::now();
+    let get_outcome = recv_engine
+        .get_by_ticket(&ticket, dst_dir)
+        .await
+        .map_err(|e| format!("benchmark get failed: {e}"))?;
+    let transfer_elapsed = transfer_start.elapsed();
+    let total_elapsed = total_start.elapsed();
+
+    if get_outcome.bytes_received != total_bytes {
+        return Err(format!(
+            "benchmark byte mismatch: expected {total_bytes}, got {}",
+            get_outcome.bytes_received
+        ));
+    }
+
+    let mb_dec = (total_bytes as f64) / 1_000_000.0;
+    let transfer_secs = transfer_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
+    let total_secs = total_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
+
+    Ok(BenchmarkRunMetrics {
+        run_index,
+        files,
+        bytes: total_bytes,
+        stage_ms: u64::try_from(stage_elapsed.as_millis()).unwrap_or(u64::MAX),
+        transfer_ms: u64::try_from(transfer_elapsed.as_millis()).unwrap_or(u64::MAX),
+        total_ms: u64::try_from(total_elapsed.as_millis()).unwrap_or(u64::MAX),
+        transfer_mb_s: mb_dec / transfer_secs,
+        e2e_mb_s: mb_dec / total_secs,
+    })
+}
+
 async fn run_single_iteration(
     run_index: u32,
     cfg: &ParsedBench,
@@ -212,10 +265,10 @@ async fn run_single_iteration(
     .map_err(|e| format!("generate workload: {e}"))?;
 
     let sender_store = Arc::new(
-        ArcStore::open(&sender_data.join("arc.redb")).map_err(|e| format!("sender store: {e}"))?,
+        ArcStore::open(sender_data.join("arc.redb")).map_err(|e| format!("sender store: {e}"))?,
     );
     let recv_store = Arc::new(
-        ArcStore::open(&recv_data.join("arc.redb")).map_err(|e| format!("recv store: {e}"))?,
+        ArcStore::open(recv_data.join("arc.redb")).map_err(|e| format!("recv store: {e}"))?,
     );
 
     let sender_transport = IrohTransport::bind_with_store(
@@ -261,48 +314,15 @@ async fn run_single_iteration(
         BenchWorkload::Small | BenchWorkload::Mixed => vec![src_dir.clone()],
     };
 
-    let run_res = async {
-        let total_start = Instant::now();
-        let stage_start = Instant::now();
-        let send_outcome = sender_engine
-            .send(&send_paths, None, None, true)
-            .await
-            .map_err(|e| format!("benchmark send failed: {e}"))?;
-        let stage_elapsed = stage_start.elapsed();
-        let ticket = send_outcome
-            .ticket
-            .ok_or_else(|| "benchmark send returned no ticket".to_owned())?;
-
-        let transfer_start = Instant::now();
-        let get_outcome = recv_engine
-            .get_by_ticket(&ticket, &dst_dir)
-            .await
-            .map_err(|e| format!("benchmark get failed: {e}"))?;
-        let transfer_elapsed = transfer_start.elapsed();
-        let total_elapsed = total_start.elapsed();
-
-        if get_outcome.bytes_received != total_bytes {
-            return Err(format!(
-                "benchmark byte mismatch: expected {total_bytes}, got {}",
-                get_outcome.bytes_received
-            ));
-        }
-
-        let mb_dec = (total_bytes as f64) / 1_000_000.0;
-        let transfer_secs = transfer_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
-        let total_secs = total_elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
-
-        Ok(BenchmarkRunMetrics {
-            run_index,
-            files,
-            bytes: total_bytes,
-            stage_ms: u64::try_from(stage_elapsed.as_millis()).unwrap_or(u64::MAX),
-            transfer_ms: u64::try_from(transfer_elapsed.as_millis()).unwrap_or(u64::MAX),
-            total_ms: u64::try_from(total_elapsed.as_millis()).unwrap_or(u64::MAX),
-            transfer_mb_s: mb_dec / transfer_secs,
-            e2e_mb_s: mb_dec / total_secs,
-        })
-    }
+    let run_res = execute_bench_transfer(
+        run_index,
+        files,
+        total_bytes,
+        &send_paths,
+        &dst_dir,
+        &sender_engine,
+        &recv_engine,
+    )
     .await;
 
     let _ = recv_transport.shutdown().await;

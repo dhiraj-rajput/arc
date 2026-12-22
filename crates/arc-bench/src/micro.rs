@@ -121,7 +121,7 @@ pub(super) fn run_micro_benchmarks() -> MicroBenchReport {
     let rel_input = "photos/2026/summer-trip/DSC_0042.JPG";
     benchmarks.push(measure("safety.sanitize_rel_path", 50_000, None, |_| {
         let out = sanitize_rel_path(black_box(rel_input));
-        black_box(out);
+        let _ = black_box(out);
     }));
 
     // 5. ArcIgnore matcher against realistic ruleset

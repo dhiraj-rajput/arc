@@ -167,6 +167,7 @@ async fn arcd_force_relay_mode_and_route_changed_events() {
         ipc_path: Some(fr_ipc.clone()),
         mdns: MdnsMode::Off,
         loopback_only: false,
+        congestion_controller: None,
     })
     .await
     .unwrap();

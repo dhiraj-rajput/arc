@@ -36,6 +36,7 @@ fn build_loopback_iroh_config(data_dir: &Path, cfg: &Config) -> IrohConfig {
     iroh_cfg
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_arc_body(
     run_index: usize,
     cfg: &Config,
@@ -130,11 +131,11 @@ pub(super) async fn run_arc_once(
     .context("workload generation task join")??;
 
     let sender_store = Arc::new(
-        ArcStore::open(&sender_data.join("arc.redb"))
+        ArcStore::open(sender_data.join("arc.redb"))
             .map_err(|err| anyhow!("open sender ArcStore: {err}"))?,
     );
     let recv_store = Arc::new(
-        ArcStore::open(&recv_data.join("arc.redb"))
+        ArcStore::open(recv_data.join("arc.redb"))
             .map_err(|err| anyhow!("open recv ArcStore: {err}"))?,
     );
 

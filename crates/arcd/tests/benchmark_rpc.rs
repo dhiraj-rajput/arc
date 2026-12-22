@@ -8,13 +8,13 @@
 mod common;
 
 use arc_ipc::{BenchmarkParams, BenchmarkResult, Handshake, HandshakeParams, IPC_PROTOCOL_VERSION};
-use common::{connect_ipc, rpc_ok, start_lan_daemon};
+use common::{connect_ipc, rpc_ok, start_loopback_daemon};
 use tempfile::TempDir;
 
 #[tokio::test]
 async fn benchmark_run_rpc_completes_loopback_transfer() {
     let tmp = TempDir::new().unwrap();
-    let daemon = start_lan_daemon(tmp.path(), "bench").await;
+    let daemon = start_loopback_daemon(tmp.path(), "bench").await;
     let (mut reader, mut writer) = connect_ipc(&daemon.ipc_path).await;
 
     let hs_params = serde_json::to_value(HandshakeParams {
