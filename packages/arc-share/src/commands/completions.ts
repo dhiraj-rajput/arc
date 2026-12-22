@@ -17,6 +17,7 @@ const COMMANDS = [
   "resume",
   "cancel",
   "doctor",
+  "benchmark",
   "daemon",
   "config",
   "games",
@@ -60,6 +61,11 @@ const FLAGS = [
   "--lines",
   "--help",
   "--version",
+  "--workload",
+  "--size-mb",
+  "--small-count",
+  "--runs",
+  "--cc",
 ];
 
 const DAEMON_ACTIONS = ["start", "stop", "status", "install", "uninstall", "logs"];

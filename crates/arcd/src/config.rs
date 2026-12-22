@@ -1,7 +1,7 @@
 //! Daemon configuration.
 
 use crate::cli::CliOptions;
-use arc_transport_iroh::{MdnsMode, NetworkMode};
+use arc_transport_iroh::{CongestionControllerKind, MdnsMode, NetworkMode};
 use std::path::PathBuf;
 
 /// Runtime configuration for starting an `arcd` instance.
@@ -25,6 +25,8 @@ pub struct DaemonConfig {
     pub mdns: MdnsMode,
     /// Bind only `127.0.0.1:0` (useful for deterministic loopback tests).
     pub loopback_only: bool,
+    /// Optional explicit QUIC congestion controller override (`None` uses mode default).
+    pub congestion_controller: Option<CongestionControllerKind>,
 }
 
 impl Default for DaemonConfig {
@@ -39,6 +41,7 @@ impl Default for DaemonConfig {
             ipc_path: None,
             mdns: MdnsMode::Advertise,
             loopback_only: false,
+            congestion_controller: None,
         }
     }
 }
@@ -68,6 +71,7 @@ impl From<CliOptions> for DaemonConfig {
                 MdnsMode::ListenOnly
             },
             loopback_only: false,
+            congestion_controller: opts.congestion_controller,
         }
     }
 }

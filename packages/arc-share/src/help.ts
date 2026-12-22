@@ -14,6 +14,7 @@ export function formatHelpText(): string {
     "  arc history [--limit <N>] [--search <text>] [--json] [--no-color]",
     "  arc pause | resume | cancel <transfer-id> [--json] [--no-color]",
     "  arc doctor [--peer <id>] [--json] [--no-color]",
+    "  arc benchmark [--workload large|small|mixed] [--size-mb <N>] [--small-count <N>] [--runs <N>] [--cc cubic|bbr] [--json] [--no-color]",
     "  arc daemon <start|stop|status|install|uninstall|logs> [--lan-only | --force-relay] [--relay-url <url>] [--port <udp-port>] [--config-root <dir>] [--dry-run] [--json] [--no-color]",
     "  arc config [get <key> | set <key> <true|false>] [--json]",
     "  arc games [dino|snake]",

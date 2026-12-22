@@ -211,3 +211,62 @@ describe("arc games", () => {
     expect((await arc(["games"])).code).toBe(EXIT_CODES.USAGE);
   });
 });
+
+describe("arc benchmark", () => {
+  const sampleResult = {
+    workload: "large",
+    cc: "bbr",
+    filesPerRun: 1,
+    bytesPerRun: 32 * 1024 * 1024,
+    medianTransferMbS: 420.5,
+    p95TransferMbS: 440.0,
+    medianE2eMbS: 310.2,
+    p95E2eMbS: 325.0,
+    runs: [
+      {
+        runIndex: 1,
+        files: 1,
+        bytes: 32 * 1024 * 1024,
+        stageMs: 42,
+        transferMs: 80,
+        totalMs: 122,
+        transferMbS: 420.5,
+        e2eMbS: 310.2,
+      },
+    ],
+  };
+
+  it("calls benchmark.run with parsed flags and prints a summary", async () => {
+    const result = await arc(
+      ["benchmark", "--workload", "large", "--size-mb", "32", "--runs", "1", "--cc", "bbr"],
+      { "benchmark.run": sampleResult },
+    );
+    expect(result.code).toBe(EXIT_CODES.OK);
+    expect(result.calls).toContainEqual({
+      method: "benchmark.run",
+      params: { workload: "large", sizeMb: 32, runs: 1, cc: "bbr" },
+    });
+    expect(result.out).toContain("420.5 MB/s");
+    expect(result.out).toContain("310.2 MB/s");
+  });
+
+  it("emits NDJSON with --json", async () => {
+    const result = await arc(["benchmark", "--json"], { "benchmark.run": sampleResult });
+    expect(result.code).toBe(EXIT_CODES.OK);
+    const parsed = JSON.parse(result.out.trim());
+    expect(parsed).toMatchObject({
+      type: "benchmark",
+      command: "benchmark",
+      ok: true,
+      workload: "large",
+      medianTransferMbS: 420.5,
+    });
+  });
+
+  it("rejects invalid flags with exit code 2", async () => {
+    expect((await arc(["benchmark", "--workload", "huge"])).code).toBe(EXIT_CODES.USAGE);
+    expect((await arc(["benchmark", "--size-mb", "999"])).code).toBe(EXIT_CODES.USAGE);
+    expect((await arc(["benchmark", "--runs", "0"])).code).toBe(EXIT_CODES.USAGE);
+    expect((await arc(["benchmark", "--cc", "reno"])).code).toBe(EXIT_CODES.USAGE);
+  });
+});

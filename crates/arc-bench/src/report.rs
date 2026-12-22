@@ -1,6 +1,6 @@
 //! Metrics, summary statistics and the JSON report.
 
-use super::{Config, CongestionKind, MIB, WorkloadFileSpec, WorkloadKind};
+use super::{Config, CongestionKind, MIB, StackKind, WorkloadFileSpec, WorkloadKind};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::{
@@ -72,6 +72,7 @@ pub(super) struct SummaryStats {
 
 #[derive(Debug, Serialize)]
 pub(super) struct BenchmarkReport {
+    pub(super) stack: StackKind,
     pub(super) workload: WorkloadKind,
     pub(super) cc: CongestionKind,
     pub(super) tuned_windows: bool,
@@ -160,6 +161,7 @@ pub(super) fn build_report(
         .map(|k| (k as f64) / 1024.0);
 
     BenchmarkReport {
+        stack: cfg.stack,
         workload: cfg.workload,
         cc: cfg.cc,
         tuned_windows: cfg.tuned_windows,

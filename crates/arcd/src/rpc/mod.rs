@@ -1,5 +1,6 @@
 //! Per-connection JSON-RPC 2.0 dispatch, panic isolation, and notification streaming.
 
+mod benchmark;
 mod config;
 mod connection;
 mod contacts;
@@ -27,6 +28,7 @@ pub use context::{DaemonContext, DaemonEngine};
 pub use transfer::accept_offer_and_quarantine;
 pub(crate) use transfer::{deliver_offer, resume_interrupted_downloads};
 
+use benchmark::handle_benchmark_run;
 use config::{handle_config_get, handle_config_set};
 use contacts::{
     handle_contacts_list, handle_contacts_presence, handle_contacts_revoke, handle_contacts_trust,
@@ -59,6 +61,7 @@ pub(super) async fn dispatch_request(
         "handshake" => handle_handshake(ctx, id, params),
         "status" => handle_status(ctx, id),
         "doctor" => handle_doctor(ctx, id, params).await,
+        "benchmark.run" => handle_benchmark_run(id, params).await,
         "send" => handle_send(ctx, id, params).await,
         "get" => handle_get(ctx, id, params).await,
         "recv" => handle_recv(ctx, id, params).await,

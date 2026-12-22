@@ -36,6 +36,11 @@ const OPTIONS = {
   check: { type: "boolean" },
   registry: { type: "string" },
   approve: { type: "boolean" },
+  workload: { type: "string" },
+  "size-mb": { type: "string" },
+  "small-count": { type: "string" },
+  runs: { type: "string" },
+  cc: { type: "string" },
 } as const;
 
 export function parseCliArgs(argv: string[]) {

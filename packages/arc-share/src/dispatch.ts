@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isCiEnv } from "./cli-flags.js";
+import { runBenchmarkCommand } from "./commands/benchmark.js";
 import { runCompleteHelper, runCompletionsCommand } from "./commands/completions.js";
 import { runConfigCommand } from "./commands/config.js";
 import { runContactsCommand } from "./commands/contacts.js";
@@ -104,6 +105,8 @@ export async function dispatch(run: Invocation, probeIpc: ProbeIpc): Promise<Exi
       return runTuiCommand(run);
     case "doctor":
       return runDoctorCommand(run);
+    case "benchmark":
+      return runBenchmarkCommand(run);
     case "daemon":
       return runDaemonCommand(run);
     case "send":

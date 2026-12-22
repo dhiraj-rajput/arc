@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::{anyhow, bail};
+use arc_transport_iroh::CongestionControllerKind;
 
 /// Parsed daemon configuration flags.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub struct CliOptions {
     pub port: Option<u16>,
     /// `Some(false)` after `--no-public-relays`: do not list the public n0 relays.
     pub public_relays: Option<bool>,
+    /// Optional explicit QUIC congestion controller override (`--cc cubic|bbr`).
+    pub congestion_controller: Option<CongestionControllerKind>,
 }
 
 impl Default for CliOptions {
@@ -36,6 +39,7 @@ impl Default for CliOptions {
             advertise: true,
             port: None,
             public_relays: None,
+            congestion_controller: None,
         }
     }
 }
@@ -108,6 +112,10 @@ where
                     .ok_or_else(|| anyhow!("missing value for --advertise"))?;
                 opts.advertise = parse_bool(&val, "--advertise")?;
             }
+            "--cc" => {
+                let val = iter.next().ok_or_else(|| anyhow!("missing value for --cc"))?;
+                opts.congestion_controller = Some(parse_cc(&val)?);
+            }
             _ => {
                 if let Some(val) = arg.strip_prefix("--lan-only=") {
                     opts.lan_only = parse_bool(val, "--lan-only")?;
@@ -129,6 +137,8 @@ where
                     opts.ipc_path = Some(PathBuf::from(val));
                 } else if let Some(val) = arg.strip_prefix("--advertise=") {
                     opts.advertise = parse_bool(val, "--advertise")?;
+                } else if let Some(val) = arg.strip_prefix("--cc=") {
+                    opts.congestion_controller = Some(parse_cc(val)?);
                 } else {
                     bail!("unknown flag `{arg}` (pass --help for usage)");
                 }
@@ -146,7 +156,7 @@ where
 /// Returns human-readable usage text for `arcd`.
 #[must_use]
 pub const fn usage_text() -> &'static str {
-    "Usage: arcd [--version] [--lan-only] [--force-relay] [--relay-url <url>] [--no-public-relays] [--port <udp-port>] [--data-dir <dir>] [--ipc-path <path>] [--advertise <true|false>]"
+    "Usage: arcd [--version] [--lan-only] [--force-relay] [--relay-url <url>] [--no-public-relays] [--port <udp-port>] [--cc <cubic|bbr>] [--data-dir <dir>] [--ipc-path <path>] [--advertise <true|false>]"
 }
 
 fn validate_relay_url(raw: &str) -> anyhow::Result<String> {
@@ -172,5 +182,13 @@ fn parse_bool(raw: &str, flag: &str) -> anyhow::Result<bool> {
         "true" | "1" | "yes" => Ok(true),
         "false" | "0" | "no" => Ok(false),
         _ => bail!("invalid boolean value `{raw}` for {flag} (expected true|false)"),
+    }
+}
+
+fn parse_cc(raw: &str) -> anyhow::Result<CongestionControllerKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cubic" => Ok(CongestionControllerKind::Cubic),
+        "bbr" => Ok(CongestionControllerKind::Bbr),
+        _ => bail!("invalid --cc `{raw}` (expected cubic|bbr)"),
     }
 }

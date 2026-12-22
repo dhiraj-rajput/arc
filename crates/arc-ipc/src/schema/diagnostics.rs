@@ -123,3 +123,86 @@ pub struct VerifyResult {
     /// Human-readable verification summary.
     pub message: String,
 }
+
+/// Optional parameters for the `"benchmark.run"` RPC method.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
+pub struct BenchmarkParams {
+    /// Workload preset (`"large"`, `"small"`, or `"mixed"`; default `"large"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub workload: Option<String>,
+    /// Payload size in MiB for the `"large"` workload (`1..=256`; default `32`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub size_mb: Option<u32>,
+    /// File count for the `"small"` workload (`1..=2000`; default `200`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub small_count: Option<u32>,
+    /// Number of benchmark iterations (`1..=10`; default `3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub runs: Option<u32>,
+    /// QUIC congestion controller (`"cubic"` or `"bbr"`; default `"cubic"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub cc: Option<String>,
+}
+
+/// Metrics for one completed benchmark iteration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
+pub struct BenchmarkRunMetrics {
+    /// 1-based iteration index.
+    pub run_index: u32,
+    /// Number of files transferred in this iteration.
+    pub files: u32,
+    /// Total bytes transferred in this iteration.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub bytes: u64,
+    /// Sender staging and hashing duration in milliseconds.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub stage_ms: u64,
+    /// Transfer and publish duration in milliseconds.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub transfer_ms: u64,
+    /// Total end-to-end duration in milliseconds.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub total_ms: u64,
+    /// Transfer throughput in megabytes per second (decimal MB/s).
+    pub transfer_mb_s: f64,
+    /// End-to-end throughput in megabytes per second (decimal MB/s).
+    pub e2e_mb_s: f64,
+}
+
+/// Result returned by the `"benchmark.run"` RPC method.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
+pub struct BenchmarkResult {
+    /// Executed workload label (`"large"`, `"small"`, or `"mixed"`).
+    pub workload: String,
+    /// Congestion controller used (`"cubic"` or `"bbr"`).
+    pub cc: String,
+    /// Files transferred per run.
+    pub files_per_run: u32,
+    /// Payload bytes per run.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub bytes_per_run: u64,
+    /// Median transfer throughput in MB/s.
+    pub median_transfer_mb_s: f64,
+    /// 95th-percentile transfer throughput in MB/s.
+    pub p95_transfer_mb_s: f64,
+    /// Median end-to-end throughput in MB/s.
+    pub median_e2e_mb_s: f64,
+    /// 95th-percentile end-to-end throughput in MB/s.
+    pub p95_e2e_mb_s: f64,
+    /// Per-iteration measurements.
+    pub runs: Vec<BenchmarkRunMetrics>,
+}

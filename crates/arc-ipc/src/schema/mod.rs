@@ -114,6 +114,9 @@ fn export_all_types(cfg: &Config) -> Result<(), IpcError> {
     export_one!(TransferDoneEvent);
     export_one!(VerifyParams);
     export_one!(VerifyResult);
+    export_one!(BenchmarkParams);
+    export_one!(BenchmarkRunMetrics);
+    export_one!(BenchmarkResult);
     export_one!(HistoryParams);
     export_one!(HistoryEntry);
     export_one!(HistoryResult);
@@ -197,6 +200,9 @@ mod tests {
         assert!(text.contains("export type TransferDoneEvent ="));
         assert!(text.contains("export type VerifyParams ="));
         assert!(text.contains("export type VerifyResult ="));
+        assert!(text.contains("export type BenchmarkParams ="));
+        assert!(text.contains("export type BenchmarkRunMetrics ="));
+        assert!(text.contains("export type BenchmarkResult ="));
         assert!(text.contains("export type HistoryParams ="));
         assert!(text.contains("export type HistoryEntry ="));
         assert!(text.contains("export type HistoryResult ="));

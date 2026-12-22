@@ -1,11 +1,14 @@
-//! Phase 2 Gate G1 benchmark harness (`arc-bench`).
+//! Benchmark harness (`arc-bench`) for full Arc stack, raw `iroh-blobs` baseline, and micro-benchmarks.
 //!
-//! Benchmarks `iroh` 1.6 + `iroh-blobs` 0.105 disk-to-disk loopback transfers across
+//! Benchmarks both the full Arc stack (`IrohTransport` + `ArcEngine` + `ArcStore` + `RealFs`)
+//! and raw `iroh` 1.6 + `iroh-blobs` 0.105 disk-to-disk loopback transfers across
 //! `large` (single file), `small` (`N x 4 KiB` collection), and `mixed` (tree collection)
-//! workloads, measuring import/hash share, transfer throughput, E2E throughput, and peak `VmHWM`.
+//! workloads, plus `--micro` micro-benchmarks for `arc-proto`, `arc-safety`, and `arc-core`.
 
+mod arc_stack;
 mod config;
 mod export;
+mod micro;
 mod report;
 mod runner;
 mod stage;
@@ -16,9 +19,10 @@ use anyhow::Result;
 
 use config::{
     Config, CongestionKind, KIB, MIB, MIXED_LARGE_BYTES, MIXED_MEDIUM_BYTES, MIXED_MEDIUM_COUNT,
-    MIXED_SMALL_COUNT, SEND_WND_64_MIB, SMALL_FILE_BYTES, STREAM_RWND_32_MIB, WorkloadKind,
-    parse_args_from,
+    MIXED_SMALL_COUNT, SEND_WND_64_MIB, SMALL_FILE_BYTES, STREAM_RWND_32_MIB, StackKind,
+    WorkloadKind, parse_args_from,
 };
+use micro::{print_micro_report, run_micro_benchmarks, write_micro_json_report};
 use report::{BenchmarkReport, RunMetrics, RunTimings, build_report, write_json_report};
 use runner::execute_benchmark;
 use workload::{WorkloadFileSpec, build_workload_specs, generate_workload_files, total_spec_bytes};
@@ -29,6 +33,15 @@ async fn main() -> Result<()> {
     let Some(cfg) = parse_args_from(std::env::args().skip(1))? else {
         return Ok(());
     };
+    if cfg.micro {
+        let report = run_micro_benchmarks();
+        print_micro_report(&report);
+        if let Some(json_path) = &cfg.json_out {
+            write_micro_json_report(json_path, &report)?;
+        }
+        return Ok(());
+    }
+
     let report = execute_benchmark(&cfg).await?;
     if let Some(json_path) = &cfg.json_out {
         write_json_report(json_path, &report)?;
@@ -39,6 +52,7 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arc_stack::run_arc_once;
     use crate::report::compute_summary;
     use crate::runner::run_once;
 
@@ -84,9 +98,19 @@ mod tests {
         assert!((stats.p95 - 29.0).abs() < 1e-9);
     }
 
+    #[test]
+    fn micro_benchmarks_execute_and_report_positive_rates() {
+        let report = run_micro_benchmarks();
+        assert_eq!(report.benchmarks.len(), 8);
+        for entry in &report.benchmarks {
+            assert!(entry.ops_per_sec > 0.0, "non-positive rate for {}", entry.name);
+        }
+    }
+
     #[tokio::test]
     async fn small_collection_round_trip_smoke_50_files() -> Result<()> {
         let cfg = Config {
+            stack: StackKind::RawBlobs,
             workload: WorkloadKind::Small,
             small_count: 50,
             cc: CongestionKind::Cubic,
@@ -98,6 +122,26 @@ mod tests {
         let metrics = run_once(1, &cfg, &specs).await?;
         assert_eq!(metrics.files, 50);
         assert_eq!(metrics.bytes, 50 * SMALL_FILE_BYTES);
+        assert!(metrics.transfer_mb_s > 0.0);
+        assert!(metrics.e2e_mb_s > 0.0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn full_arc_stack_round_trip_smoke_20_files() -> Result<()> {
+        let cfg = Config {
+            stack: StackKind::Arc,
+            workload: WorkloadKind::Small,
+            small_count: 20,
+            cc: CongestionKind::Cubic,
+            tuned_windows: true,
+            runs: 1,
+            ..Config::default()
+        };
+        let specs = build_workload_specs(&cfg)?;
+        let metrics = run_arc_once(1, &cfg, &specs).await?;
+        assert_eq!(metrics.files, 20);
+        assert_eq!(metrics.bytes, 20 * SMALL_FILE_BYTES);
         assert!(metrics.transfer_mb_s > 0.0);
         assert!(metrics.e2e_mb_s > 0.0);
         Ok(())

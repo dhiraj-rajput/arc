@@ -1,4 +1,4 @@
-//! Command line options and workload kinds.
+//! Command line options, stack selection, and workload kinds.
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
@@ -27,6 +27,30 @@ pub(super) const DEFAULT_RUNS: usize = 3;
 pub(super) const STREAM_RWND_32_MIB: u32 = 32 * 1024 * 1024;
 
 pub(super) const SEND_WND_64_MIB: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum StackKind {
+    Arc,
+    RawBlobs,
+}
+
+impl StackKind {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Arc => "arc",
+            Self::RawBlobs => "raw-blobs",
+        }
+    }
+
+    pub(super) fn parse(value: &str) -> Result<Self> {
+        match value {
+            "arc" => Ok(Self::Arc),
+            "raw-blobs" => Ok(Self::RawBlobs),
+            _ => bail!("invalid --stack value '{value}'; expected arc|raw-blobs"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +105,8 @@ impl CongestionKind {
 
 #[derive(Debug, Clone)]
 pub(super) struct Config {
+    pub(super) stack: StackKind,
+    pub(super) micro: bool,
     pub(super) workload: WorkloadKind,
     pub(super) size_mb: u64,
     pub(super) small_count: usize,
@@ -93,11 +119,13 @@ pub(super) struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            stack: StackKind::Arc,
+            micro: false,
             workload: WorkloadKind::Large,
             size_mb: DEFAULT_SIZE_MB,
             small_count: DEFAULT_SMALL_COUNT,
             cc: CongestionKind::Cubic,
-            tuned_windows: false,
+            tuned_windows: true,
             runs: DEFAULT_RUNS,
             json_out: None,
         }
@@ -106,8 +134,9 @@ impl Default for Config {
 
 pub(super) fn print_usage() {
     println!(
-        "Usage: arc-bench [--workload large|small|mixed] [--size-mb <N>] [--small-count <N>] \
-         [--cc cubic|bbr] [--tuned-windows] [--runs <N>] [--json-out <path>]"
+        "Usage: arc-bench [--stack arc|raw-blobs] [--micro] [--workload large|small|mixed] \
+         [--size-mb <N>] [--small-count <N>] [--cc cubic|bbr] [--tuned-windows] [--default-windows] \
+         [--runs <N>] [--json-out <path>]"
     );
 }
 
@@ -123,6 +152,15 @@ where
             "--help" | "-h" => {
                 print_usage();
                 return Ok(None);
+            }
+            "--stack" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| anyhow!("missing value for --stack"))?;
+                cfg.stack = StackKind::parse(&raw)?;
+            }
+            "--micro" => {
+                cfg.micro = true;
             }
             "--workload" => {
                 let raw = args
@@ -160,6 +198,9 @@ where
             }
             "--tuned-windows" => {
                 cfg.tuned_windows = true;
+            }
+            "--default-windows" => {
+                cfg.tuned_windows = false;
             }
             "--runs" => {
                 let raw = args

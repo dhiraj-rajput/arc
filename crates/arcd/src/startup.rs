@@ -73,6 +73,9 @@ fn build_iroh_config(config: &DaemonConfig, data_dir: &Path, secret: [u8; 32]) -
     .with_secret_key(secret);
     iroh_cfg.mdns = config.mdns;
     iroh_cfg.loopback_only = config.loopback_only;
+    if let Some(cc) = config.congestion_controller {
+        iroh_cfg.congestion_controller = cc;
+    }
     iroh_cfg
 }
 

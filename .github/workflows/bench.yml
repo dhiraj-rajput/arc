@@ -1,0 +1,116 @@
+name: Arc Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      large_size_mb:
+        description: "Large single-file loopback size (MiB)"
+        required: false
+        default: "256"
+      runs:
+        description: "Iterations per loopback benchmark"
+        required: false
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  benchmarks:
+    name: Release Benchmarks & Bloat (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-bench
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build release arcd & arc-bench
+        run: cargo build --release -p arcd -p arc-bench
+
+      - name: Build arc-share CLI
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Binary size & cargo-bloat breakdown
+        run: |
+          mkdir -p bench-out
+          ls -lh target/release/arcd | tee bench-out/arcd-size.txt
+          cargo install cargo-bloat --locked
+          cargo bloat --release -p arcd --crates -n 25 | tee bench-out/arcd-bloat.txt
+
+      - name: Run micro-benchmarks
+        run: |
+          ./target/release/arc-bench --micro --json-out bench-out/micro.json | tee bench-out/micro.txt
+
+      - name: Run loopback full Arc stack vs raw-blobs benchmarks
+        env:
+          LARGE_MB: ${{ inputs.large_size_mb || '256' }}
+          RUNS: ${{ inputs.runs || '3' }}
+        run: |
+          ./target/release/arc-bench --stack raw-blobs --workload large --size-mb "$LARGE_MB" --cc cubic --tuned-windows --runs "$RUNS" --json-out bench-out/raw-large-cubic.json
+          ./target/release/arc-bench --stack arc --workload large --size-mb "$LARGE_MB" --cc cubic --tuned-windows --runs "$RUNS" --json-out bench-out/arc-large-cubic.json
+          ./target/release/arc-bench --stack arc --workload large --size-mb "$LARGE_MB" --cc bbr --tuned-windows --runs "$RUNS" --json-out bench-out/arc-large-bbr.json
+          ./target/release/arc-bench --stack arc --workload small --small-count 1000 --cc cubic --tuned-windows --runs "$RUNS" --json-out bench-out/arc-small-1000.json
+          ./target/release/arc-bench --stack arc --workload mixed --cc cubic --tuned-windows --runs "$RUNS" --json-out bench-out/arc-mixed.json
+
+      - name: Run Docker Netlab comparative benchmark matrix (Arc vs iperf3 vs rsync)
+        run: |
+          node infra/netlab/bench-matrix.mjs \
+            --bin-dir target/release \
+            --lan-mib 64 \
+            --wan-mib 16 \
+            --hard-wan-mib 8 \
+            --small-count 500 \
+            --runs 3 \
+            --wan-runs 2 \
+            --json-out bench-out/netlab-matrix.json \
+            --md-out bench-out/netlab-matrix.md
+
+      - name: Write GitHub Step Summary
+        run: |
+          {
+            echo "## Arc Release Benchmarks"
+            echo ""
+            cat bench-out/netlab-matrix.md
+            echo ""
+            echo "### Loopback Benchmarks (Full Arc Stack vs Raw iroh-blobs)"
+            echo '```'
+            node -e '
+              const fs = require("node:fs");
+              for (const f of ["raw-large-cubic.json","arc-large-cubic.json","arc-large-bbr.json","arc-small-1000.json","arc-mixed.json"]) {
+                const r = JSON.parse(fs.readFileSync("bench-out/" + f, "utf8"));
+                console.log(`${f.padEnd(24)} stack=${r.stack.padEnd(9)} workload=${r.workload.padEnd(5)} cc=${r.cc.padEnd(5)} xfer=${r.transfer_mb_s.median.toFixed(1)} MB/s  e2e=${r.e2e_mb_s.median.toFixed(1)} MB/s  peak_rss=${r.peak_vm_hwm_mib ? r.peak_vm_hwm_mib.toFixed(1) + " MiB" : "n/a"}`);
+              }
+            '
+            echo '```'
+            echo ""
+            echo "### Micro-Benchmarks"
+            echo '```'
+            cat bench-out/micro.txt
+            echo '```'
+            echo ""
+            echo "### Binary Size & cargo-bloat (arcd)"
+            echo '```'
+            cat bench-out/arcd-size.txt
+            echo ""
+            cat bench-out/arcd-bloat.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arc-benchmark-results
+          path: bench-out/
+          retention-days: 30

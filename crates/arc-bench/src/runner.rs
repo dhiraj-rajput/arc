@@ -8,8 +8,8 @@ use iroh_blobs::{api::downloader::Downloader, store::fs::FsStore};
 use tempfile::TempDir;
 
 use super::{
-    BenchmarkReport, Config, MIB, RunMetrics, RunTimings, WorkloadFileSpec, WorkloadKind,
-    build_report, build_workload_specs,
+    BenchmarkReport, Config, MIB, RunMetrics, RunTimings, StackKind, WorkloadFileSpec, WorkloadKind,
+    arc_stack::run_arc_once, build_report, build_workload_specs,
     export::{export_collection, export_large, verify_blake3_files},
     generate_workload_files,
     stage::{stage_collection, stage_large},
@@ -174,7 +174,8 @@ pub(super) async fn execute_benchmark(cfg: &Config) -> Result<BenchmarkReport> {
     let payload_decimal_mb = (total_bytes as f64) / 1_000_000.0;
 
     println!(
-        "arc-bench: workload={}, files={}, payload={:.2} MiB ({:.2} MB, {} bytes), cc={}, tuned_windows={}, runs={}",
+        "arc-bench: stack={}, workload={}, files={}, payload={:.2} MiB ({:.2} MB, {} bytes), cc={}, tuned_windows={}, runs={}",
+        cfg.stack.as_str(),
         cfg.workload.as_str(),
         specs.len(),
         payload_mib,
@@ -187,7 +188,10 @@ pub(super) async fn execute_benchmark(cfg: &Config) -> Result<BenchmarkReport> {
 
     let mut runs = Vec::with_capacity(cfg.runs);
     for idx in 1..=cfg.runs {
-        let m = run_once(idx, cfg, &specs).await?;
+        let m = match cfg.stack {
+            StackKind::Arc => run_arc_once(idx, cfg, &specs).await?,
+            StackKind::RawBlobs => run_once(idx, cfg, &specs).await?,
+        };
         let rss_str = m.vm_hwm_kib.map_or_else(
             || "n/a".to_owned(),
             |k| format!("{:.1} MiB", (k as f64) / 1024.0),
@@ -221,7 +225,8 @@ fn print_summary(report: &BenchmarkReport) {
         .map_or_else(|| "n/a".to_owned(), |m| format!("{m:.1} MiB"));
 
     println!(
-        "summary (workload={}, cc={}, tuned_windows={}, runs={}):",
+        "summary (stack={}, workload={}, cc={}, tuned_windows={}, runs={}):",
+        report.stack.as_str(),
         report.workload.as_str(),
         report.cc.as_str(),
         report.tuned_windows,

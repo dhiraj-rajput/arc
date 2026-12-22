@@ -28,6 +28,7 @@ pub(super) fn handle_handshake(
         "resume".to_owned(),
         "cancel".to_owned(),
         "doctor".to_owned(),
+        "benchmark.run".to_owned(),
         "status".to_owned(),
         "shutdown".to_owned(),
         "route-events".to_owned(),

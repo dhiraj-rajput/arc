@@ -10,11 +10,16 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+arc-core.workspace = true
+arc-proto.workspace = true
 arc-safety.workspace = true
+arc-storage.workspace = true
+arc-transport-iroh.workspace = true
 blake3.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
 noq-proto.workspace = true
+postcard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
