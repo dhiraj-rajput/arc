@@ -55,7 +55,7 @@ function parseArgs(argv) {
 }
 
 function readRssKb(pid) {
-  if (process.platform !== "linux") return null;
+  if (process.platform !== "linux" || !pid) return null;
   try {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");
     const match = status.match(/^VmRSS:\s+(\d+)\s+kB$/m);
@@ -67,7 +67,7 @@ function readRssKb(pid) {
 
 function runCli(cliPath, args, env, timeoutMs = 60_000) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [cliPath, ...args], {
+    const child = spawn(process.execPath, [cliPath, ...args, "--json"], {
       env: { ...process.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -90,34 +90,25 @@ function runCli(cliPath, args, env, timeoutMs = 60_000) {
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolvePromise({ code: code ?? 1, stdout, stderr });
+      const lines = stdout
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .flatMap((line) => {
+          try {
+            return [JSON.parse(line)];
+          } catch {
+            return [];
+          }
+        });
+      const result = lines.findLast((l) => l.type !== "event") ?? {};
+      resolvePromise({ code: code ?? 1, stdout, stderr, lines, result });
     });
   });
 }
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
-}
-
-function startDaemon(arcdBin, dataDir, ipcPath) {
-  const child = spawn(arcdBin, ["--mode", "lan-only", "--data-dir", dataDir, "--ipc", ipcPath], {
-    env: { ...process.env, ARC_INSECURE_DEV_KEY: "1", RUST_LOG: "warn" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr.on("data", (d) => {
-    stderr += d.toString("utf8");
-  });
-  return { child, getStderr: () => stderr };
-}
-
-async function waitForReady(cliPath, env) {
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    const res = await runCli(cliPath, ["status", "--json"], env, 5_000);
-    if (res.code === 0) return;
-    await sleep(250);
-  }
-  throw new Error(`Daemon did not become ready on ${env.ARC_IPC_PATH}`);
 }
 
 function sha256File(filePath) {
@@ -149,11 +140,13 @@ async function main() {
     process.platform === "win32" ? `\\\\.\\pipe\\arc-soak-a-${process.pid}` : join(root, "a.sock");
   const ipcB =
     process.platform === "win32" ? `\\\\.\\pipe\\arc-soak-b-${process.pid}` : join(root, "b.sock");
-  const envA = { ARC_IPC_PATH: ipcA, ARC_DATA_DIR: dirA, ARC_INSECURE_DEV_KEY: "1" };
-  const envB = { ARC_IPC_PATH: ipcB, ARC_DATA_DIR: dirB, ARC_INSECURE_DEV_KEY: "1" };
-
-  const daemonA = startDaemon(opts.arcd, dirA, ipcA);
-  const daemonB = startDaemon(opts.arcd, dirB, ipcB);
+  const baseEnv = {
+    ARC_DAEMON_BIN: opts.arcd,
+    ARC_INSECURE_DEV_KEY: "1",
+    ARC_NO_UPDATE_CHECK: "1",
+  };
+  const envA = { ...baseEnv, ARC_IPC_PATH: ipcA, ARC_DATA_DIR: dirA };
+  const envB = { ...baseEnv, ARC_IPC_PATH: ipcB, ARC_DATA_DIR: dirB };
 
   const startedAt = Date.now();
   const deadline = startedAt + opts.durationSecs * 1000;
@@ -162,9 +155,21 @@ async function main() {
   let totalBytes = 0;
 
   try {
-    await Promise.all([waitForReady(opts.cli, envA), waitForReady(opts.cli, envB)]);
-    const baselineRssA = readRssKb(daemonA.child.pid);
-    const baselineRssB = readRssKb(daemonB.child.pid);
+    const startA = await runCli(opts.cli, ["daemon", "start", "--lan-only"], envA);
+    if (startA.code !== 0) {
+      throw new Error(`Sender daemon start failed (${startA.code}): ${startA.stderr}`);
+    }
+    const startB = await runCli(opts.cli, ["daemon", "start", "--lan-only"], envB);
+    if (startB.code !== 0) {
+      throw new Error(`Receiver daemon start failed (${startB.code}): ${startB.stderr}`);
+    }
+
+    const stA = await runCli(opts.cli, ["daemon", "status"], envA);
+    const stB = await runCli(opts.cli, ["daemon", "status"], envB);
+    const pidA = stA.result.pid;
+    const pidB = stB.result.pid;
+    const baselineRssA = readRssKb(pidA);
+    const baselineRssB = readRssKb(pidB);
 
     while (Date.now() < deadline || cycles === 0) {
       cycles += 1;
@@ -174,27 +179,18 @@ async function main() {
       writeFileSync(srcFile, payload);
       const expectedSha = sha256File(srcFile);
 
-      const sendRes = await runCli(opts.cli, ["send", srcFile, "--lan-only", "--json"], envA);
-      if (sendRes.code !== 0) {
-        throw new Error(`Cycle ${cycles} send failed (${sendRes.code}): ${sendRes.stderr}`);
-      }
-      const sendLines = sendRes.stdout
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l));
-      const ticketObj = sendLines.find((o) => typeof o.ticket === "string");
-      if (!ticketObj?.ticket) {
-        throw new Error(`Cycle ${cycles}: no ticket in send output: ${sendRes.stdout}`);
+      const sendRes = await runCli(opts.cli, ["send", srcFile, "--lan-only"], envA);
+      if (sendRes.code !== 0 || typeof sendRes.result.ticket !== "string") {
+        throw new Error(
+          `Cycle ${cycles} send failed (${sendRes.code}): ${sendRes.result.message ?? sendRes.stderr}`,
+        );
       }
 
-      const getRes = await runCli(
-        opts.cli,
-        ["get", ticketObj.ticket, "--out", outDir, "--lan-only", "--json"],
-        envB,
-      );
+      const getRes = await runCli(opts.cli, ["get", sendRes.result.ticket, "--out", outDir], envB);
       if (getRes.code !== 0) {
-        throw new Error(`Cycle ${cycles} get failed (${getRes.code}): ${getRes.stderr}`);
+        throw new Error(
+          `Cycle ${cycles} get failed (${getRes.code}): ${getRes.result.message ?? getRes.stderr}`,
+        );
       }
 
       const receivedFile = join(outDir, `payload-${cycles}.bin`);
@@ -211,8 +207,8 @@ async function main() {
       rmSync(srcFile, { force: true });
       rmSync(outDir, { recursive: true, force: true });
 
-      const rssA = readRssKb(daemonA.child.pid);
-      const rssB = readRssKb(daemonB.child.pid);
+      const rssA = readRssKb(pidA);
+      const rssB = readRssKb(pidB);
       rssSamples.push({
         cycle: cycles,
         elapsedSecs: Number(((Date.now() - startedAt) / 1000).toFixed(1)),
@@ -256,12 +252,9 @@ async function main() {
     }
     console.log(JSON.stringify(summary));
   } finally {
-    daemonA.child.kill("SIGTERM");
-    daemonB.child.kill("SIGTERM");
-    await sleep(300);
-    daemonA.child.kill("SIGKILL");
-    daemonB.child.kill("SIGKILL");
-    rmSync(root, { recursive: true, force: true });
+    await runCli(opts.cli, ["daemon", "stop"], envA, 15_000).catch(() => {});
+    await runCli(opts.cli, ["daemon", "stop"], envB, 15_000).catch(() => {});
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 

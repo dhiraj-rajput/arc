@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use arc_core::fakes::{FakeClock, FakeDataPlane, FakeFs, FakeTransport, RecordingEventSink};
 use arc_core::{
-    ArcEngine, ArcStore, AutoAcceptRule, Clock, CoreError, InboundInsertOutcome,
-    OUTBOX_BACKOFF_CAP_SECS, OfferAction, OfferState, OutboxItem, OutboxQueue, PeerTrustSnapshot,
-    PendingOfferStore, PolicyConfig, PolicyDecision, PolicyEvalInput, UnknownRateLimiter,
-    evaluate_offer_policy, next_backoff_secs,
+    ArcEngine, ArcStore, AutoAcceptRule, CoreError, InboundInsertOutcome, OUTBOX_BACKOFF_CAP_SECS,
+    OfferAction, OfferState, OutboxItem, OutboxQueue, PeerTrustSnapshot, PendingOfferStore,
+    PolicyConfig, PolicyDecision, PolicyEvalInput, UnknownRateLimiter, evaluate_offer_policy,
+    next_backoff_secs,
 };
 use arc_proto::{DEFAULT_CLOCK_SKEW_SECS, OfferSummary, Ticket};
 use tempfile::tempdir;
@@ -73,7 +73,9 @@ fn seeded_out_of_order_offer_storms_preserve_single_winner_invariants() {
             }
 
             for action in order {
-                let was_pending = store.get(&oid).is_some_and(|r| r.state == OfferState::Pending);
+                let was_pending = store
+                    .get(&oid)
+                    .is_some_and(|r| r.state == OfferState::Pending);
                 let res = match action {
                     0 => store.transition(&oid, OfferState::Accepted { selection: None }, now + 10),
                     1 => store.transition(
@@ -164,8 +166,7 @@ fn crash_restart_preserves_pending_offers_outbox_and_enforces_clock_skew() {
     drop(engine);
     drop(outbox);
 
-    let clock_after = FakeClock::new(100_250);
-    let restarted = ArcEngine::new(transport, data, clock_after.clone(), fs, events)
+    let restarted = ArcEngine::new(transport, data, FakeClock::new(100_250), fs, events)
         .with_store(Arc::clone(&store));
     let restored = restarted.restore_pending_offers().unwrap();
     assert_eq!(restored, 1);
@@ -174,7 +175,9 @@ fn crash_restart_preserves_pending_offers_outbox_and_enforces_clock_skew() {
     // Advance past expiry and confirm outbox sweep clears expired entries cleanly.
     let mut reloaded_outbox = OutboxQueue::load_from_store(&store, 1337).unwrap();
     assert_eq!(reloaded_outbox.len(), 1);
-    let expired = reloaded_outbox.sweep_expired(101_000, Some(&store)).unwrap();
+    let expired = reloaded_outbox
+        .sweep_expired(101_000, Some(&store))
+        .unwrap();
     assert_eq!(expired.len(), 1);
     assert!(reloaded_outbox.is_empty());
 
@@ -199,7 +202,6 @@ fn crash_restart_preserves_pending_offers_outbox_and_enforces_clock_skew() {
         )
         .is_err()
     );
-    assert!(clock_after.now_unix() >= 100_250);
 }
 
 #[test]

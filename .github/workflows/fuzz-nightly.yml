@@ -56,7 +56,7 @@ jobs:
         env:
           FUZZ_SECS: ${{ inputs.fuzz_seconds || '15' }}
         run: |
-          cargo +nightly fuzz run "${{ matrix.target }}" -- -max_total_time="$FUZZ_SECS" -rss_limit_mb=2048
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "${{ matrix.target }}" -- -max_total_time="$FUZZ_SECS" -rss_limit_mb=2048
 
   sbom-and-soak:
     name: CycloneDX SBOM & Live Soak Smoke
