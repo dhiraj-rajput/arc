@@ -33,7 +33,7 @@ const binDir = path.resolve(opts["bin-dir"]);
 const cliDir = path.resolve(opts["cli-dir"]);
 const lanMib = Number(opts["lan-mib"]);
 const resumeMib = Number(opts["resume-mib"]);
-const env = composeEnv(binDir, cliDir);
+const env = composeEnv(binDir, REPO_ROOT);
 const RELAY_URL = "http://198.51.100.10:3340";
 
 const results = [];
@@ -209,7 +209,7 @@ async function testZeroRefetchResume() {
     ].join(" ");
     const firstGet = spawnIn(
       "peer-b",
-      `${envPrefix} node /opt/arc/cli/cli.js get '${ticket}' --out /tmp/netlab-res-out --json`,
+      `${envPrefix} node /opt/arc/repo/packages/arc-share/dist/cli.js get '${ticket}' --out /tmp/netlab-res-out --json`,
       env,
     );
 
@@ -298,9 +298,9 @@ async function testNatTraversalDirectInternet() {
     const routes = got.lines
       .filter(
         (l) =>
-          l.type === "event" && (l.event === "route.changed" || l.event === "transfer.progress"),
+          l.type === "event" && (l.method === "route.changed" || l.method === "transfer.progress"),
       )
-      .map((l) => l.data?.route)
+      .map((l) => l.params?.toRoute ?? l.params?.route)
       .filter(Boolean);
     const sawDirectInternet =
       routes.includes("direct · internet") || got.result.route === "direct · internet";
@@ -368,7 +368,7 @@ async function testForceRelayZeroDirectUdp() {
         "nft delete table inet arce21 2>/dev/null || true",
         "nft add table inet arce21",
         "nft 'add chain inet arce21 forward { type filter hook forward priority 0 ; policy accept ; }'",
-        "nft add rule inet arce21 forward ip daddr 198.51.100.3 udp counter drop",
+        "nft add rule inet arce21 forward ip daddr 198.51.100.3 ip protocol udp counter drop",
       ].join(" && "),
       env,
     );

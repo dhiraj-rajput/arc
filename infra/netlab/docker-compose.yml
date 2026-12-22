@@ -22,7 +22,7 @@ x-netlab-node: &netlab-node
   command: ["sleep infinity"]
   volumes:
     - ${ARC_NETLAB_BIN_DIR:-../../target/debug}:/opt/arc/bin:ro
-    - ${ARC_NETLAB_CLI_DIR:-../../packages/arc-share/dist}:/opt/arc/cli:ro
+    - ${ARC_NETLAB_REPO_DIR:-../..}:/opt/arc/repo:ro
 
 services:
   relay:
@@ -84,9 +84,7 @@ services:
 
   wan-peer:
     <<: *netlab-node
-    cap_add:
-      - NET_ADMIN
-      - SYS_ADMIN
+    privileged: true
     networks:
       wan:
         ipv4_address: 198.51.100.20

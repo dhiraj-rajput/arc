@@ -222,6 +222,11 @@ async fn e20_ansi_bidi_filename_sanitized_on_receive() {
     fs::create_dir_all(&src_dir).unwrap();
     fs::create_dir_all(&recv_dir).unwrap();
 
+    // Windows NTFS forbids ASCII control bytes like 0x1B in on-disk filenames, so exercise
+    // the Unicode RLO bidi attack on Windows and both ANSI+bidi on Unix.
+    #[cfg(windows)]
+    let malicious_name = "invoice_\u{202E}gpj.exe";
+    #[cfg(not(windows))]
     let malicious_name = "invoice_\x1b[31m\u{202E}gpj.exe";
     let payload = deterministic_bytes(16 * 1024, 7);
     let expected_hash = *blake3::hash(&payload).as_bytes();

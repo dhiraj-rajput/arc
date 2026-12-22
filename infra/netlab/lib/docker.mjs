@@ -6,11 +6,11 @@ export const NETLAB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.ur
 export const REPO_ROOT = path.resolve(NETLAB_DIR, "../..");
 export const COMPOSE_FILE = path.join(NETLAB_DIR, "docker-compose.yml");
 
-export function composeEnv(binDir, cliDir) {
+export function composeEnv(binDir, repoDir = REPO_ROOT) {
   return {
     ...process.env,
     ARC_NETLAB_BIN_DIR: binDir,
-    ARC_NETLAB_CLI_DIR: cliDir,
+    ARC_NETLAB_REPO_DIR: repoDir,
   };
 }
 
@@ -120,10 +120,15 @@ export function arcCmd(service, runId, args, env, { timeoutMs = 180_000, allowFa
     `ARC_NO_UPDATE_CHECK=1`,
   ].join(" ");
   const quoted = args.map((a) => `'${String(a).replace(/'/g, "'\\''")}'`).join(" ");
-  const res = execIn(service, `${envPrefix} node /opt/arc/cli/cli.js ${quoted} --json`, env, {
-    timeoutMs,
-    allowFail,
-  });
+  const res = execIn(
+    service,
+    `${envPrefix} node /opt/arc/repo/packages/arc-share/dist/cli.js ${quoted} --json`,
+    env,
+    {
+      timeoutMs,
+      allowFail,
+    },
+  );
   const lines = parseNdjson(res.stdout);
   const result = lines.findLast((item) => item.type !== "event") ?? {};
   return { ...res, lines, result };
