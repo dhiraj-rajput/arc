@@ -1,6 +1,7 @@
 //! Receiver-side ticket and offer fetching with selective `HashSeq` download,
 //! preflight verification, local dedup, and parallel export.
 
+mod manifest;
 mod offer;
 mod single;
 mod ticket;
@@ -21,7 +22,9 @@ use super::export::blob_size;
 use super::send::delete_tags_for_hash;
 use crate::error::TransportError;
 use crate::telemetry::TelemetryCache;
+use crate::throttle::BandwidthLimiter;
 
+pub(crate) use manifest::fetch_collection_manifest_blobs;
 pub(crate) use offer::fetch_offer_blobs;
 pub(crate) use ticket::fetch_by_ticket_blobs;
 
@@ -34,6 +37,8 @@ pub(crate) struct FetchContext<'a> {
     pub(crate) downloader: &'a Downloader,
     pub(crate) history_store: Option<&'a ArcStore>,
     pub(crate) telemetry: &'a TelemetryCache,
+    pub(crate) download_limiter: &'a BandwidthLimiter,
+    pub(crate) download_limit_override_bps: Option<u64>,
     pub(crate) progress: ProgressFn<'a>,
 }
 

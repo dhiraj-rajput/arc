@@ -13,6 +13,9 @@ use iroh_blobs::provider::events::{
 use tokio::sync::broadcast;
 use tokio::time::MissedTickBehavior;
 
+use crate::approval::ApprovalRegistry;
+use crate::throttle::BandwidthLimiter;
+
 const PROVIDER_EVENT_CAPACITY: usize = 64;
 const REPORT_CHANNEL_CAPACITY: usize = 256;
 const REPORT_EVERY: Duration = Duration::from_millis(500);
@@ -24,9 +27,53 @@ fn is_revoked(revoked_hashes: &Mutex<HashSet<[u8; 32]>>, hash: &[u8; 32]) -> boo
         .contains(hash)
 }
 
+fn spawn_get_handler(
+    msg: iroh_blobs::provider::events::GetRequestReceived,
+    hash_bytes: [u8; 32],
+    peer: Option<EndpointId>,
+    approvals: Arc<ApprovalRegistry>,
+    limiter: Arc<BandwidthLimiter>,
+    reports: broadcast::Sender<UploadReport>,
+) {
+    tokio::spawn(async move {
+        if !approvals.authorize(&hash_bytes, peer).await {
+            let _ = msg.tx.send(Err(AbortReason::Permission)).await;
+            return;
+        }
+        let _ = msg.tx.send(Ok(())).await;
+        let mut request = Request::new(peer, &msg.inner.request);
+        let mut updates = msg.rx;
+        let mut last_reported_bytes = 0u64;
+        let mut tick = tokio::time::interval(REPORT_EVERY);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                update = updates.recv() => {
+                    let Ok(Some(update)) = update else { break };
+                    request.apply(&update);
+                    if request.report.bytes > last_reported_bytes {
+                        let delta = request.report.bytes.saturating_sub(last_reported_bytes);
+                        last_reported_bytes = request.report.bytes;
+                        limiter.consume(delta, None).await;
+                    }
+                    if request.report.finished || request.aborted {
+                        break;
+                    }
+                }
+                _ = tick.tick() => {
+                    let _ = reports.send(request.report);
+                }
+            }
+        }
+        let _ = reports.send(request.report);
+    });
+}
+
 /// Returns the event sender to give to `BlobsProtocol` and the channel carrying the reports.
 pub(crate) fn watch_uploads(
     revoked_hashes: Arc<Mutex<HashSet<[u8; 32]>>>,
+    approvals: Arc<ApprovalRegistry>,
+    upload_limiter: Arc<BandwidthLimiter>,
 ) -> (EventSender, broadcast::Sender<UploadReport>) {
     let mask = EventMask {
         connected: ConnectMode::Notify,
@@ -50,34 +97,20 @@ pub(crate) fn watch_uploads(
                     peers.remove(&msg.inner.connection_id);
                 }
                 ProviderMessage::GetRequestReceived(msg) => {
-                    if is_revoked(&revoked_hashes, msg.inner.request.hash.as_bytes()) {
+                    let hash_bytes = *msg.inner.request.hash.as_bytes();
+                    if is_revoked(&revoked_hashes, &hash_bytes) {
                         let _ = msg.tx.send(Err(AbortReason::Permission)).await;
                         continue;
                     }
-                    let _ = msg.tx.send(Ok(())).await;
                     let peer = peers.get(&msg.inner.connection_id).copied();
-                    let mut request = Request::new(peer, &msg.inner.request);
-                    let mut updates = msg.rx;
-                    let reports = publisher.clone();
-                    tokio::spawn(async move {
-                        let mut tick = tokio::time::interval(REPORT_EVERY);
-                        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                        loop {
-                            tokio::select! {
-                                update = updates.recv() => {
-                                    let Ok(Some(update)) = update else { break };
-                                    request.apply(&update);
-                                    if request.report.finished || request.aborted {
-                                        break;
-                                    }
-                                }
-                                _ = tick.tick() => {
-                                    let _ = reports.send(request.report);
-                                }
-                            }
-                        }
-                        let _ = reports.send(request.report);
-                    });
+                    spawn_get_handler(
+                        msg,
+                        hash_bytes,
+                        peer,
+                        Arc::clone(&approvals),
+                        Arc::clone(&upload_limiter),
+                        publisher.clone(),
+                    );
                 }
                 ProviderMessage::GetManyRequestReceived(msg) => {
                     let blocked = {
@@ -92,9 +125,26 @@ pub(crate) fn watch_uploads(
                     };
                     if blocked {
                         let _ = msg.tx.send(Err(AbortReason::Permission)).await;
-                    } else {
-                        let _ = msg.tx.send(Ok(())).await;
+                        continue;
                     }
+                    let peer = peers.get(&msg.inner.connection_id).copied();
+                    let hashes: Vec<[u8; 32]> = msg
+                        .inner
+                        .request
+                        .hashes
+                        .iter()
+                        .map(|h| *h.as_bytes())
+                        .collect();
+                    let approvals_clone = Arc::clone(&approvals);
+                    tokio::spawn(async move {
+                        for h in &hashes {
+                            if !approvals_clone.authorize(h, peer).await {
+                                let _ = msg.tx.send(Err(AbortReason::Permission)).await;
+                                return;
+                            }
+                        }
+                        let _ = msg.tx.send(Ok(())).await;
+                    });
                 }
                 _ => {}
             }

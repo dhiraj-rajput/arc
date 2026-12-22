@@ -20,6 +20,7 @@ pub use platform_ipc::{
 #[cfg(feature = "ts-export")]
 pub use schema::export_ts_bindings;
 pub use schema::{
+    ApprovalItem, ApprovalRespondParams, ApprovalRespondResult, ApprovalsListResult,
     BenchmarkParams, BenchmarkResult, BenchmarkRunMetrics, ConfigGetParams, ConfigGetResult,
     ConfigSetParams, ConfigSetResult, ContactPresence, ContactRevokeParams, ContactRevokeResult,
     ContactSummary, ContactTrustParams, ContactsListResult, ContactsPresenceParams,

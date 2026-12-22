@@ -71,7 +71,18 @@ pub(in crate::rpc) async fn handle_get(
         }
     }
 
-    match ctx.engine.get_by_ticket(&parsed.ticket, &out_dir).await {
+    let prev_download_limit = parsed.limit_rate_bps.map(|limit| {
+        let prev = ctx.transport.download_limit_bps();
+        ctx.transport.set_download_limit_bps(limit);
+        prev
+    });
+
+    let get_result = ctx.engine.get_by_ticket(&parsed.ticket, &out_dir).await;
+    if let Some(prev) = prev_download_limit {
+        ctx.transport.set_download_limit_bps(prev);
+    }
+
+    match get_result {
         Ok(outcome) => {
             ctx.record_completed_transfer();
             apply_quarantine_to_transfer(ctx, &outcome.transfer_id, "ticket", false).await;
@@ -83,6 +94,7 @@ pub(in crate::rpc) async fn handle_get(
                     out_dir: outcome.out_dir.to_string_lossy().into_owned(),
                     files_received: outcome.files_received,
                     bytes_received: outcome.bytes_received,
+                    dedup_bytes: None,
                 },
             )
         }
@@ -181,6 +193,7 @@ async fn try_local_dedup(
             out_dir: outcome.out_dir.to_string_lossy().into_owned(),
             files_received: 1,
             bytes_received: ticket.total_bytes,
+            dedup_bytes: Some(ticket.total_bytes),
         },
     ))
 }

@@ -103,6 +103,9 @@ pub(super) async fn download_capped_shared(
                                 "sender is serving more than it declared (limit {total_cap} bytes)"
                             )));
                         }
+                        ctx.download_limiter
+                            .consume(delta, ctx.download_limit_override_bps)
+                            .await;
                         received = bytes;
                         idle_deadline = next_idle_deadline();
                     }

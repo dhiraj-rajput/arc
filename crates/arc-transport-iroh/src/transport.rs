@@ -17,6 +17,7 @@ use iroh::{
 use iroh_blobs::{BlobsProtocol, api::downloader::Downloader, store::fs::FsStore};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
+use crate::approval::{ApprovalRegistry, PendingApproval};
 use crate::config::{IrohConfig, MdnsMode, NetworkMode};
 use crate::control::{ArcControlHandler, WIRE_CHANNEL_CAPACITY, send_wire_over_endpoint};
 use crate::doctor::MdnsState;
@@ -25,7 +26,9 @@ use crate::helpers::{
     apply_custom_relays, apply_fixed_port, attach_mdns_lookup, build_quic_transport_config,
     download_pool_options, log_platform_datapath,
 };
+use crate::plane::{FetchContext, fetch_collection_manifest_blobs};
 use crate::telemetry::TelemetryCache;
+use crate::throttle::BandwidthLimiter;
 
 #[derive(Debug)]
 pub(crate) struct IrohTransportInner {
@@ -48,6 +51,9 @@ pub(crate) struct IrohTransportInner {
     pub(crate) wire_rx: Mutex<Option<mpsc::Receiver<(EndpointId, WireMessage)>>>,
     pub(crate) uploads: broadcast::Sender<UploadReport>,
     pub(crate) revoked_hashes: Arc<Mutex<HashSet<[u8; 32]>>>,
+    pub(crate) approvals: Arc<ApprovalRegistry>,
+    pub(crate) download_limiter: Arc<BandwidthLimiter>,
+    pub(crate) upload_limiter: Arc<BandwidthLimiter>,
     pub(crate) shut_down: AtomicBool,
 }
 
@@ -125,7 +131,14 @@ impl IrohTransport {
         let peer_telemetry = Arc::new(TelemetryCache::new());
         let (wire_tx, wire_rx) = mpsc::channel(WIRE_CHANNEL_CAPACITY);
         let revoked_hashes = Arc::new(Mutex::new(HashSet::new()));
-        let (upload_events, uploads) = crate::upload::watch_uploads(Arc::clone(&revoked_hashes));
+        let approvals = Arc::new(ApprovalRegistry::default());
+        let download_limiter = Arc::new(BandwidthLimiter::default());
+        let upload_limiter = Arc::new(BandwidthLimiter::default());
+        let (upload_events, uploads) = crate::upload::watch_uploads(
+            Arc::clone(&revoked_hashes),
+            Arc::clone(&approvals),
+            Arc::clone(&upload_limiter),
+        );
         let blobs_protocol = BlobsProtocol::new(&sender_store, Some(upload_events));
         let control_handler =
             ArcControlHandler::new(wire_tx, Arc::clone(&peer_telemetry), memory_lookup.clone());
@@ -163,6 +176,9 @@ impl IrohTransport {
                 wire_rx: Mutex::new(Some(wire_rx)),
                 uploads,
                 revoked_hashes,
+                approvals,
+                download_limiter,
+                upload_limiter,
                 shut_down: AtomicBool::new(false),
             }),
         })
@@ -309,6 +325,70 @@ impl IrohTransport {
     #[must_use]
     pub fn relay_urls(&self) -> &[String] {
         &self.inner.relay_urls
+    }
+
+    /// Sets the global download rate cap in bytes/sec (`0` = unlimited).
+    pub fn set_download_limit_bps(&self, limit_bps: u64) {
+        self.inner.download_limiter.set_limit_bps(limit_bps);
+    }
+
+    /// Returns the currently configured global download rate cap in bytes/sec (`0` = unlimited).
+    #[must_use]
+    pub fn download_limit_bps(&self) -> u64 {
+        self.inner.download_limiter.limit_bps()
+    }
+
+    /// Sets the global upload rate cap in bytes/sec (`0` = unlimited).
+    pub fn set_upload_limit_bps(&self, limit_bps: u64) {
+        self.inner.upload_limiter.set_limit_bps(limit_bps);
+    }
+
+    /// Returns the currently configured global upload rate cap in bytes/sec (`0` = unlimited).
+    #[must_use]
+    pub fn upload_limit_bps(&self) -> u64 {
+        self.inner.upload_limiter.limit_bps()
+    }
+
+    /// Marks `root_hash` as requiring explicit sender authorization (`--approve`) before download.
+    pub fn require_approval(&self, root_hash: [u8; 32]) {
+        self.inner.approvals.require(root_hash);
+    }
+
+    /// Lists shares currently awaiting sender approval (`--approve`).
+    #[must_use]
+    pub fn pending_approvals(&self) -> Vec<PendingApproval> {
+        self.inner.approvals.list_pending()
+    }
+
+    /// Resolves a gated share by transfer ID prefix or full 64-hex root hash (`allow = true|false`).
+    pub fn respond_approval(&self, id_hex: &str, allow: bool) -> Option<[u8; 32]> {
+        self.inner.approvals.respond_by_id(id_hex, allow)
+    }
+
+    /// Fetches only the collection `HashSeq` and metadata blob from `from` (zero payload bytes)
+    /// for pre-download browsable folder manifests (`offers.manifest`).
+    pub async fn fetch_collection_manifest(
+        &self,
+        from: EndpointId,
+        root_hash: [u8; 32],
+    ) -> Result<Vec<String>, TransportError> {
+        if self.inner.shut_down.load(Ordering::SeqCst) {
+            return Err(TransportError::Shutdown);
+        }
+        self.hint_configured_relays_for_peer(from);
+        let store = self.store();
+        let noop = |_bytes: u64| {};
+        let ctx = FetchContext {
+            endpoint: &self.inner.endpoint,
+            recv_store: &self.inner.recv_store,
+            downloader: &self.inner.downloader,
+            history_store: store.as_deref(),
+            telemetry: &self.inner.peer_telemetry,
+            download_limiter: &self.inner.download_limiter,
+            download_limit_override_bps: None,
+            progress: &noop,
+        };
+        fetch_collection_manifest_blobs(&ctx, from, root_hash).await
     }
 
     /// Takes the bounded receiver channel for incoming `arc/1` [`WireMessage`] frames.

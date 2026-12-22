@@ -2,7 +2,7 @@ import { Box, Text, useInput } from "ink";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConfigGetResult } from "../../ipc-types.js";
 import { errMessage } from "../../runtime.js";
-import { parseBool, SETTINGS } from "../../settings.js";
+import { parseBool, UI_BOOL_SETTINGS as SETTINGS } from "../../settings.js";
 import { useSelection } from "../list-keys.js";
 import type { ScreenProps } from "../types.js";
 import { Empty, Row } from "../widgets.js";

@@ -28,12 +28,8 @@ pub(in crate::rpc) async fn handle_send(
         Err(resp) => return resp,
     };
 
-    if parsed.approve == Some(true) {
-        return err_response(
-            Some(id),
-            RPC_INVALID_PARAMS,
-            "--approve is not implemented yet; send without it",
-        );
+    if let Some(rate) = parsed.limit_rate_bps {
+        ctx.transport.set_upload_limit_bps(rate);
     }
 
     let resolved_target = match parsed.to.as_deref() {
@@ -75,6 +71,13 @@ pub(in crate::rpc) async fn handle_send(
                     Some(tel.route),
                     tel.rtt_ms,
                 );
+            }
+
+            if parsed.approve == Some(true)
+                && let Some(ticket_str) = &outcome.ticket
+                && let Ok(decoded) = Ticket::decode(ticket_str, now)
+            {
+                ctx.transport.require_approval(decoded.root_hash);
             }
 
             record_send_history(ctx, &outcome, &paths, now).await;

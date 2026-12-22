@@ -34,6 +34,10 @@ pub struct SendParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub approve: Option<bool>,
+    /// Optional upload bandwidth cap in bytes per second (`0` = unlimited).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub limit_rate_bps: Option<u64>,
 }
 
 /// Outcome state of a `"send"` call.
@@ -96,6 +100,10 @@ pub struct GetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub approve: Option<bool>,
+    /// Optional download bandwidth cap in bytes per second (`0` = unlimited).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub limit_rate_bps: Option<u64>,
 }
 
 /// Result returned by the `"get"` RPC method.
@@ -114,6 +122,10 @@ pub struct GetResult {
     /// Total bytes received and verified.
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub bytes_received: u64,
+    /// Bytes satisfied locally via content-addressed deduplication (`D18`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub dedup_bytes: Option<u64>,
 }
 
 /// Parameters for the `"recv"` RPC method.
@@ -261,4 +273,52 @@ pub struct TransferDoneEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub error: Option<String>,
+}
+
+/// One pending sender-approval gate created with `arc send --approve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
+pub struct ApprovalItem {
+    /// Transfer identifier (`32`-char hex prefix of the root hash).
+    pub transfer_id: String,
+    /// Full `64`-char hex BLAKE3 root hash.
+    pub root_hash: String,
+    /// Remote peer endpoint IDs currently awaiting authorization.
+    pub waiting_peers: Vec<String>,
+}
+
+/// Result returned by `"approvals.list"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
+pub struct ApprovalsListResult {
+    /// Shares currently gated behind sender approval.
+    pub approvals: Vec<ApprovalItem>,
+}
+
+/// Parameters for `"approvals.respond"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
+pub struct ApprovalRespondParams {
+    /// Transfer ID (`32`-char hex) or full `64`-char root hash.
+    pub transfer_id: String,
+    /// `true` to permit download, `false` to deny it.
+    pub allow: bool,
+}
+
+/// Result returned by `"approvals.respond"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
+pub struct ApprovalRespondResult {
+    /// Resolved transfer identifier.
+    pub transfer_id: String,
+    /// Whether the download was permitted.
+    pub allowed: bool,
 }

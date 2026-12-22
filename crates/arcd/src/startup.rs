@@ -122,6 +122,14 @@ pub async fn start_daemon_with_store(
             return Err(err).context("failed to bind IrohTransport");
         }
     };
+    for key in [
+        crate::rpc::CONFIG_MAX_UPLOAD_BPS,
+        crate::rpc::CONFIG_MAX_DOWNLOAD_BPS,
+    ] {
+        if let Ok(Some(rec)) = store.get_config(key) {
+            crate::rpc::apply_live_transport_config(&transport, key, &rec.value_json);
+        }
+    }
 
     let events = DaemonEventSink::with_transport(transport.clone());
     let engine = Arc::new(

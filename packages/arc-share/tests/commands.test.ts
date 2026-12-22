@@ -270,3 +270,91 @@ describe("arc benchmark", () => {
     expect((await arc(["benchmark", "--cc", "reno"])).code).toBe(EXIT_CODES.USAGE);
   });
 });
+
+describe("Phase 8 advanced sharing CLI", () => {
+  it("parses bandwidth rate settings in arc config", async () => {
+    const res = await arc(["config", "set", "transfer.max-upload-bps", "10M"], {
+      "config.get": { key: "transfer.max-upload-bps", version: 0 },
+      "config.set": { key: "transfer.max-upload-bps", version: 1 },
+    });
+    expect(res.code).toBe(EXIT_CODES.OK);
+    expect(res.calls).toContainEqual({
+      method: "config.set",
+      params: {
+        key: "transfer.max-upload-bps",
+        value: String(10 * 1024 * 1024),
+        expectedVersion: 0,
+      },
+    });
+    const bad = await arc(["config", "set", "transfer.max-download-bps", "fast"]);
+    expect(bad.code).toBe(EXIT_CODES.USAGE);
+  });
+
+  it("lists and responds to pending transfer approvals", async () => {
+    const listed = await arc(["approvals", "ls"], {
+      "approvals.list": {
+        approvals: [
+          {
+            transferId: "aabbccdd11223344",
+            rootHash: "aabbccdd11223344".repeat(4),
+            waitingPeers: ["peer1"],
+          },
+        ],
+      },
+    });
+    expect(listed.code).toBe(EXIT_CODES.OK);
+    expect(listed.out).toContain("aabbccdd11223344");
+    expect(listed.out).toContain("1 peer(s) waiting");
+
+    const allowed = await arc(["approvals", "allow", "aabbccdd11223344"], {
+      "approvals.respond": { transferId: "aabbccdd11223344", allowed: true },
+    });
+    expect(allowed.code).toBe(EXIT_CODES.OK);
+    expect(allowed.calls).toContainEqual({
+      method: "approvals.respond",
+      params: { transferId: "aabbccdd11223344", allow: true },
+    });
+  });
+
+  it("shares clipboard text via --clipboard and sends --limit-rate", async () => {
+    const out = capture();
+    const err = capture();
+    const fake = daemon({
+      send: { transferId: "clip01", ticket: "arc1_clip", state: "queued" },
+    });
+    const code = await runCli(["send", "--clipboard", "--limit-rate", "2M"], {
+      stdout: out.stream,
+      stderr: err.stream,
+      isTTY: false,
+      connectIpc: async () => fake.conn,
+      probeIpc: async () => fake.conn,
+      readClipboard: () => "hello from clipboard",
+    });
+    expect(code).toBe(EXIT_CODES.OK);
+    const sendCall = fake.calls.find((c) => c.method === "send");
+    expect(sendCall?.params).toMatchObject({ limitRateBps: 2 * 1024 * 1024 });
+    const sentPaths = (sendCall?.params as { paths?: string[] } | undefined)?.paths ?? [];
+    expect(sentPaths[0]).toContain("clipboard.txt");
+    expect(fs.readFileSync(sentPaths[0] ?? "", "utf8")).toBe("hello from clipboard");
+    fs.rmSync(path.dirname(sentPaths[0] ?? ""), { recursive: true, force: true });
+  });
+
+  it("surfaces local dedup telemetry on arc get", async () => {
+    const res = await arc(["get", "arc1_deadbeef"], {
+      get: {
+        transferId: "t1",
+        outDir: "/tmp/out",
+        filesReceived: 1,
+        bytesReceived: 4096,
+        dedupBytes: 4096,
+      },
+    });
+    expect(res.code).toBe(EXIT_CODES.OK);
+    expect(res.out).toContain("reused 4096 bytes locally via dedup");
+  });
+
+  it("validates arc watch target directory", async () => {
+    expect((await arc(["watch"])).code).toBe(EXIT_CODES.USAGE);
+    expect((await arc(["watch", "/nonexistent-arc-watch-dir-xyz"])).code).toBe(EXIT_CODES.USAGE);
+  });
+});

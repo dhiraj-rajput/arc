@@ -71,6 +71,9 @@ export interface CliIo {
   runInstaller?: RunInstallerFn | undefined;
   /** Answers interactive questions; defaults to reading from the terminal. */
   ask?: ((question: string) => Promise<string>) | undefined;
+  /** Optional clipboard overrides for deterministic tests. */
+  readClipboard?: (() => string) | undefined;
+  writeClipboard?: ((text: string) => void) | undefined;
 }
 
 export async function askOnTerminal(question: string): Promise<string> {

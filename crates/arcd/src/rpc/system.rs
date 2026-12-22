@@ -38,6 +38,8 @@ pub(super) fn handle_handshake(
         "contacts.presence".to_owned(),
         "offers".to_owned(),
         "offers.manifest".to_owned(),
+        "approvals".to_owned(),
+        "bandwidth-throttle".to_owned(),
         "config".to_owned(),
         "daemon-service".to_owned(),
         "events-replay".to_owned(),

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use arc_ipc::{
     GetResult, JsonRpcId, OfferManifestParams, OfferManifestResult, OfferRespondParams,
@@ -26,7 +27,9 @@ pub(super) fn handle_offers_list(ctx: &DaemonContext, id: JsonRpcId) -> serde_js
     ok_response(id, OffersListResult { offers })
 }
 
-pub(super) fn handle_offers_manifest(
+const MANIFEST_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) async fn handle_offers_manifest(
     ctx: &DaemonContext,
     id: JsonRpcId,
     params: serde_json::Value,
@@ -46,7 +49,24 @@ pub(super) fn handle_offers_manifest(
         return err_response(Some(id), RPC_INVALID_PARAMS, "unknown offer");
     };
     let item = ctx.identity.format_offer_item(&rec);
-    let names_complete = u64::try_from(item.top_names.len()).is_ok_and(|n| n == item.file_count);
+    let mut names = item.top_names;
+    let mut names_complete = u64::try_from(names.len()).is_ok_and(|n| n == item.file_count);
+
+    // Phase 8: fetch the full pre-download collection manifest (`HashSeq` + metadata only,
+    // zero file payload bytes) when the offer preview truncated the folder listing.
+    if !names_complete
+        && let Ok(Ok(remote_names)) = tokio::time::timeout(
+            MANIFEST_FETCH_TIMEOUT,
+            ctx.transport
+                .fetch_collection_manifest(rec.peer, rec.summary.root_hash),
+        )
+        .await
+        && !remote_names.is_empty()
+    {
+        names = remote_names;
+        names_complete = true;
+    }
+
     ok_response(
         id,
         OfferManifestResult {
@@ -55,7 +75,7 @@ pub(super) fn handle_offers_manifest(
             state: item.state,
             file_count: item.file_count,
             total_bytes: item.total_bytes,
-            names: item.top_names,
+            names,
             names_complete,
             note: item.note,
             expires_at_unix: item.expires_at_unix,
@@ -89,6 +109,7 @@ pub(super) async fn handle_offers_accept(
                 out_dir: outcome.out_dir.to_string_lossy().into_owned(),
                 files_received: outcome.files_received,
                 bytes_received: outcome.bytes_received,
+                dedup_bytes: None,
             },
         ),
         Err(err) => match err.downcast_ref::<arc_core::CoreError>() {

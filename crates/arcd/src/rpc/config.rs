@@ -59,6 +59,23 @@ pub(super) async fn handle_config_get(
     }
 }
 
+pub(crate) const CONFIG_MAX_UPLOAD_BPS: &str = "transfer.max-upload-bps";
+pub(crate) const CONFIG_MAX_DOWNLOAD_BPS: &str = "transfer.max-download-bps";
+
+pub(crate) fn apply_live_transport_config(
+    transport: &arc_transport_iroh::IrohTransport,
+    key: &str,
+    value_json: &str,
+) {
+    if let Ok(bps) = serde_json::from_str::<u64>(value_json) {
+        if key == CONFIG_MAX_UPLOAD_BPS {
+            transport.set_upload_limit_bps(bps);
+        } else if key == CONFIG_MAX_DOWNLOAD_BPS {
+            transport.set_download_limit_bps(bps);
+        }
+    }
+}
+
 pub(super) async fn handle_config_set(
     ctx: &DaemonContext,
     id: JsonRpcId,
@@ -90,16 +107,20 @@ pub(super) async fn handle_config_set(
     let key_write = key.clone();
     let expected_version = parsed.expected_version;
     let value = parsed.value;
+    let value_for_live = value.clone();
     match tokio::task::spawn_blocking(move || store.cas_config(&key_write, expected_version, value))
         .await
     {
-        Ok(Ok(rec)) => ok_response(
-            id,
-            ConfigSetResult {
-                key,
-                version: rec.version,
-            },
-        ),
+        Ok(Ok(rec)) => {
+            apply_live_transport_config(&ctx.transport, &key, &value_for_live);
+            ok_response(
+                id,
+                ConfigSetResult {
+                    key,
+                    version: rec.version,
+                },
+            )
+        }
         Ok(Err(StorageError::ConfigVersionConflict {
             expected, actual, ..
         })) => err_response(

@@ -166,6 +166,8 @@ impl DataPlane for IrohTransport {
                 downloader: &self.inner.downloader,
                 history_store: store.as_deref(),
                 telemetry: &self.inner.peer_telemetry,
+                download_limiter: &self.inner.download_limiter,
+                download_limit_override_bps: None,
                 progress,
             };
             fetch_by_ticket_blobs(&ctx, ticket, out_dir)
@@ -194,6 +196,8 @@ impl DataPlane for IrohTransport {
                 downloader: &self.inner.downloader,
                 history_store: store.as_deref(),
                 telemetry: &self.inner.peer_telemetry,
+                download_limiter: &self.inner.download_limiter,
+                download_limit_override_bps: None,
                 progress,
             };
             fetch_offer_blobs(&ctx, peer, summary, selection, out_dir)
@@ -212,6 +216,7 @@ impl DataPlane for IrohTransport {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(root_hash);
+            self.inner.approvals.clear(&root_hash);
             delete_tags_for_hash(&self.inner.sender_store, root_hash)
                 .await
                 .map_err(CoreError::from)

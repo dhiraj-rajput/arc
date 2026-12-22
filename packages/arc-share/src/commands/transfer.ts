@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { MAX_CLIPBOARD_BYTES, readOsClipboard, writeOsClipboard } from "../clipboard.js";
 import { sanitizeTerminalText } from "../escape.js";
 import type {
   GetParams,
@@ -10,19 +13,49 @@ import type {
 } from "../ipc-types.js";
 import { writeNdjson } from "../output.js";
 import { attachNotificationPrinter } from "../progress.js";
+import { parseRateBytesPerSec } from "../rate.js";
 import { runReceiveLoop } from "../recv-loop.js";
 import { askOnTerminal, EXIT_CODES, type ExitCode, NO_TIMEOUT } from "../runtime.js";
 import { watchSendEnd } from "../send-wait.js";
 import type { Invocation } from "./context.js";
 
-/** `arc send <path…>`. */
+function parseLimitRate(raw: string | undefined): number | undefined | "invalid" {
+  if (raw === undefined) return undefined;
+  const parsed = parseRateBytesPerSec(raw);
+  return parsed === undefined ? "invalid" : parsed;
+}
+
+/** `arc send <path…> | --clipboard`. */
 export async function runSendCommand(run: Invocation): Promise<ExitCode> {
-  const { stdout, version, jsonFlag, values, positionals, isTTY } = run;
+  const { stdout, version, jsonFlag, values, positionals, isTTY, io } = run;
   const { lanOnly: lanOnlyFlag, forceRelay: forceRelayFlag, relayUrl: relayUrlFlag } = run.network;
 
-  const targets = positionals.slice(1);
-  if (targets.length === 0) {
-    return run.usageError("send requires a <path> argument.");
+  const limitRate = parseLimitRate(
+    typeof values["limit-rate"] === "string" ? values["limit-rate"] : undefined,
+  );
+  if (limitRate === "invalid") {
+    return run.usageError(`Invalid --limit-rate "${String(values["limit-rate"])}".`);
+  }
+
+  let targets = positionals.slice(1);
+  let clipboardStageDir: string | undefined;
+  if (values.clipboard) {
+    if (targets.length > 0) {
+      return run.usageError("Do not combine file paths with --clipboard.");
+    }
+    const text = (io.readClipboard ?? readOsClipboard)();
+    if (text.length === 0) {
+      return run.usageError("Clipboard is empty; copy text first or pass a file path.");
+    }
+    if (Buffer.byteLength(text, "utf8") > MAX_CLIPBOARD_BYTES) {
+      return run.usageError(`Clipboard text exceeds ${MAX_CLIPBOARD_BYTES} bytes.`);
+    }
+    clipboardStageDir = fs.mkdtempSync(path.join(os.tmpdir(), "arc-clip-send-"));
+    const clipFile = path.join(clipboardStageDir, "clipboard.txt");
+    fs.writeFileSync(clipFile, text, "utf8");
+    targets = [clipFile];
+  } else if (targets.length === 0) {
+    return run.usageError("send requires a <path> argument (or --clipboard).");
   }
 
   const params: SendParams = {
@@ -30,6 +63,7 @@ export async function runSendCommand(run: Invocation): Promise<ExitCode> {
     ...(typeof values.to === "string" ? { to: values.to } : {}),
     ...(typeof values.note === "string" ? { note: values.note } : {}),
     ...(values.approve ? { approve: true } : {}),
+    ...(limitRate !== undefined ? { limitRateBps: limitRate } : {}),
     ...(lanOnlyFlag ? { lanOnly: true } : {}),
     ...(forceRelayFlag ? { forceRelay: true } : {}),
     ...(relayUrlFlag ? { relayUrl: relayUrlFlag } : {}),
@@ -55,6 +89,11 @@ export async function runSendCommand(run: Invocation): Promise<ExitCode> {
           ? `Transfer ${safeId} (${result.state}) ticket=${safeTicket}\n`
           : `Transfer ${safeId} (${result.state})\n`,
       );
+      if (values.approve) {
+        stdout.write(
+          `Approval required: run \`arc approvals allow ${safeId}\` when your peer connects.\n`,
+        );
+      }
       if (result.state === "deferred") {
         stdout.write("The peer is offline; the offer is saved and will be retried.\n");
       }
@@ -90,9 +129,9 @@ export async function runSendCommand(run: Invocation): Promise<ExitCode> {
   }
 }
 
-/** `arc get <ticket>`. */
+/** `arc get <ticket> [--out <dir>] [--clipboard] [--limit-rate <rate>]`. */
 export async function runGetCommand(run: Invocation): Promise<ExitCode> {
-  const { stdout, version, jsonFlag, values, positionals, isTTY } = run;
+  const { stdout, version, jsonFlag, values, positionals, isTTY, io } = run;
   const { lanOnly: lanOnlyFlag, forceRelay: forceRelayFlag, relayUrl: relayUrlFlag } = run.network;
 
   const ticket = positionals[1];
@@ -100,9 +139,26 @@ export async function runGetCommand(run: Invocation): Promise<ExitCode> {
     return run.usageError("get requires a <ticket> argument.");
   }
 
+  const limitRate = parseLimitRate(
+    typeof values["limit-rate"] === "string" ? values["limit-rate"] : undefined,
+  );
+  if (limitRate === "invalid") {
+    return run.usageError(`Invalid --limit-rate "${String(values["limit-rate"])}".`);
+  }
+
+  let clipTempDir: string | undefined;
+  let resolvedOut: string | undefined;
+  if (typeof values.out === "string") {
+    resolvedOut = path.resolve(values.out);
+  } else if (values.clipboard) {
+    clipTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "arc-clip-get-"));
+    resolvedOut = clipTempDir;
+  }
+
   const params: GetParams = {
     ticket,
-    ...(typeof values.out === "string" ? { outDir: path.resolve(values.out) } : {}),
+    ...(resolvedOut !== undefined ? { outDir: resolvedOut } : {}),
+    ...(limitRate !== undefined ? { limitRateBps: limitRate } : {}),
     ...(lanOnlyFlag ? { lanOnly: true } : {}),
     ...(forceRelayFlag ? { forceRelay: true } : {}),
     ...(relayUrlFlag ? { relayUrl: relayUrlFlag } : {}),
@@ -114,17 +170,47 @@ export async function runGetCommand(run: Invocation): Promise<ExitCode> {
     await client.handshake(version);
     const result = await client.call<GetResult, GetParams>("get", params, NO_TIMEOUT);
     printer.endStatusLine();
+
+    let copiedToClipboard = false;
+    if (
+      values.clipboard &&
+      result.filesReceived === 1 &&
+      result.bytesReceived <= MAX_CLIPBOARD_BYTES
+    ) {
+      const entries = fs.readdirSync(result.outDir, { withFileTypes: true });
+      const firstFile = entries.find((e) => e.isFile());
+      if (firstFile) {
+        const text = fs.readFileSync(path.join(result.outDir, firstFile.name), "utf8");
+        (io.writeClipboard ?? writeOsClipboard)(text);
+        copiedToClipboard = true;
+      }
+    }
+
     if (jsonFlag) {
-      writeNdjson(stdout, { type: "result", command: "get", ok: true, ...result });
+      writeNdjson(stdout, {
+        type: "result",
+        command: "get",
+        ok: true,
+        ...result,
+        ...(copiedToClipboard ? { copiedToClipboard: true } : {}),
+      });
     } else {
+      const dedupNote =
+        result.dedupBytes && result.dedupBytes > 0
+          ? ` (reused ${result.dedupBytes} bytes locally via dedup)`
+          : "";
+      const clipNote = copiedToClipboard ? " and copied to clipboard" : "";
       stdout.write(
-        `Received ${result.filesReceived} file(s) (${result.bytesReceived} bytes) into ${sanitizeTerminalText(result.outDir)}\n`,
+        `Received ${result.filesReceived} file(s) (${result.bytesReceived} bytes) into ${sanitizeTerminalText(result.outDir)}${dedupNote}${clipNote}\n`,
       );
     }
     return EXIT_CODES.OK;
   } finally {
     printer.detach();
     client.close();
+    if (clipTempDir) {
+      fs.rmSync(clipTempDir, { recursive: true, force: true });
+    }
   }
 }
 

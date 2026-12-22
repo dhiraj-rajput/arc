@@ -12,7 +12,9 @@ mod publish;
 mod send;
 mod staging;
 
-pub(crate) use fetch::{FetchContext, fetch_by_ticket_blobs, fetch_offer_blobs};
+pub(crate) use fetch::{
+    FetchContext, fetch_by_ticket_blobs, fetch_collection_manifest_blobs, fetch_offer_blobs,
+};
 pub use send::MAX_CONCURRENT_SMALL_IMPORTS;
 pub(crate) use send::{delete_tags_for_hash, send_file_blobs};
 

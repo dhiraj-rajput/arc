@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isCiEnv } from "./cli-flags.js";
+import { runApprovalsCommand } from "./commands/approvals.js";
 import { runBenchmarkCommand } from "./commands/benchmark.js";
 import { runCompleteHelper, runCompletionsCommand } from "./commands/completions.js";
 import { runConfigCommand } from "./commands/config.js";
@@ -14,6 +15,7 @@ import { runPairCommand, runWhoamiCommand } from "./commands/identity.js";
 import { runOffersCommand } from "./commands/offers.js";
 import { runGetCommand, runRecvCommand, runSendCommand } from "./commands/transfer.js";
 import { runUpdateSubcommand } from "./commands/update.js";
+import { runWatchCommand } from "./commands/watch.js";
 import { sanitizeTerminalText } from "./escape.js";
 import type { IpcClientOptions } from "./ipc-client.js";
 import { emitUsageError, writeNdjson } from "./output.js";
@@ -93,6 +95,10 @@ export async function dispatch(run: Invocation, probeIpc: ProbeIpc): Promise<Exi
           select: values.select,
         }),
       );
+    case "approvals":
+      return withDaemon(run, (ctx) => runApprovalsCommand(ctx, positionals));
+    case "watch":
+      return runWatchCommand(run);
     case "config":
       return withDaemon(run, (ctx) => runConfigCommand(ctx, positionals));
     case "games":

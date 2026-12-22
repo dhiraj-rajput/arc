@@ -1,5 +1,6 @@
 //! Per-connection JSON-RPC 2.0 dispatch, panic isolation, and notification streaming.
 
+mod approvals;
 mod benchmark;
 mod config;
 mod connection;
@@ -28,7 +29,11 @@ pub use context::{DaemonContext, DaemonEngine};
 pub use transfer::accept_offer_and_quarantine;
 pub(crate) use transfer::{deliver_offer, resume_interrupted_downloads};
 
+use approvals::{handle_approvals_list, handle_approvals_respond};
 use benchmark::handle_benchmark_run;
+pub(crate) use config::{
+    CONFIG_MAX_DOWNLOAD_BPS, CONFIG_MAX_UPLOAD_BPS, apply_live_transport_config,
+};
 use config::{handle_config_get, handle_config_set};
 use contacts::{
     handle_contacts_list, handle_contacts_presence, handle_contacts_revoke, handle_contacts_trust,
@@ -81,9 +86,11 @@ pub(super) async fn dispatch_request(
         "contacts.revoke" => handle_contacts_revoke(ctx, id, params).await,
         "contacts.presence" => handle_contacts_presence(ctx, id, params).await,
         "offers.list" => handle_offers_list(ctx, id),
-        "offers.manifest" => handle_offers_manifest(ctx, id, params),
+        "offers.manifest" => handle_offers_manifest(ctx, id, params).await,
         "offers.accept" => handle_offers_accept(ctx, id, params).await,
         "offers.decline" => handle_offers_decline(ctx, id, params).await,
+        "approvals.list" => handle_approvals_list(ctx, id),
+        "approvals.respond" => handle_approvals_respond(ctx, id, params),
         "config.get" => handle_config_get(ctx, id, params).await,
         "config.set" => handle_config_set(ctx, id, params).await,
         "daemon.install" => handle_daemon_install(ctx, id, params).await,

@@ -48,6 +48,10 @@ type Loose<T> = {
 };
 
 // Payload types come from the Rust schema (`crates/arc-ipc`); `cargo test` regenerates them.
+export type ApprovalItem = Loose<generated.ApprovalItem>;
+export type ApprovalRespondParams = Loose<generated.ApprovalRespondParams>;
+export type ApprovalRespondResult = Loose<generated.ApprovalRespondResult>;
+export type ApprovalsListResult = Loose<generated.ApprovalsListResult>;
 export type BenchmarkParams = Loose<generated.BenchmarkParams>;
 export type BenchmarkResult = Loose<generated.BenchmarkResult>;
 export type BenchmarkRunMetrics = Loose<generated.BenchmarkRunMetrics>;
