@@ -49,10 +49,11 @@ fn seeded_out_of_order_offer_storms_preserve_single_winner_invariants() {
         let mut store = PendingOfferStore::new();
         let now = 10_000_u64;
 
-        // Enqueue 12 distinct offers, interleaved with duplicate replays.
+        // Enqueue 12 distinct offers with staggered expiries, interleaved with duplicate replays.
         for idx in 1_u8..=12 {
             let peer = [idx; 32];
-            let summary = summary_for(idx, 1024 * u64::from(idx), now + 600, "doc.pdf");
+            let exp = now + 600 * u64::from(idx);
+            let summary = summary_for(idx, 1024 * u64::from(idx), exp, "doc.pdf");
             let first = store.insert_inbound(peer, summary.clone(), now).unwrap();
             assert!(matches!(first, InboundInsertOutcome::Inserted { .. }));
 
@@ -64,7 +65,8 @@ fn seeded_out_of_order_offer_storms_preserve_single_winner_invariants() {
         // Apply randomized competing transitions (accept, decline, cancel, expire) to each offer.
         for idx in 1_u8..=12 {
             let oid = [idx; 16];
-            let mut winners = 0_u32;
+            let exp = now + 600 * u64::from(idx);
+            let mut left_pending = 0_u32;
             let mut order = [0_u8, 1, 2, 3];
             for i in (1..order.len()).rev() {
                 let j =
@@ -87,26 +89,37 @@ fn seeded_out_of_order_offer_storms_preserve_single_winner_invariants() {
                     ),
                     2 => store.transition(&oid, OfferState::Cancelled, now + 10),
                     _ => {
-                        let _ = store.sweep_expired(now + 1_000);
+                        let _ = store.sweep_expired(exp);
                         let is_expired = store
                             .get(&oid)
                             .is_some_and(|r| r.state == OfferState::Expired);
                         if was_pending && is_expired {
-                            winners += 1;
+                            left_pending += 1;
                         }
                         continue;
                     }
                 };
-                if res.is_ok() {
-                    winners += 1;
+                if was_pending && res.is_ok() {
+                    left_pending += 1;
                 }
             }
             assert_eq!(
-                winners, 1,
-                "seed={seed} offer={idx} violated single-winner invariant (winners={winners})"
+                left_pending, 1,
+                "seed={seed} offer={idx}: exits={left_pending}"
             );
             let rec = store.get(&oid).unwrap();
             assert_ne!(rec.state, OfferState::Pending);
+            // Terminal states must never accept any further transition.
+            if matches!(
+                rec.state,
+                OfferState::Declined { .. } | OfferState::Cancelled | OfferState::Expired
+            ) {
+                assert!(
+                    store
+                        .transition(&oid, OfferState::Accepted { selection: None }, now + 20)
+                        .is_err()
+                );
+            }
         }
     }
 }
