@@ -177,7 +177,7 @@ mod tests {
         let tid = arc_core::encode_hex(&hash[..16]);
         assert!(reg.respond_by_id(&tid, true).is_some());
         assert!(waiter.await.is_ok_and(|ok| ok));
-        assert!(reg.list_pending().is_empty());
+        assert_eq!(reg.list_pending().len(), 0);
     }
 
     #[tokio::test]

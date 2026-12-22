@@ -67,6 +67,7 @@ pub struct IrohTransport {
 impl IrohTransport {
     /// Binds an `iroh` endpoint, `FsStore` send/receive stores, mDNS lookup, and `Router`
     /// accepting both `iroh_blobs::ALPN` and `arc_proto::ALPN`.
+    #[allow(clippy::too_many_lines)]
     pub async fn bind(config: IrohConfig) -> Result<Self, TransportError> {
         let send_store_dir = config.data_dir.join("blobs-send");
         let recv_store_dir = config.data_dir.join("blobs-recv");
@@ -361,6 +362,7 @@ impl IrohTransport {
     }
 
     /// Resolves a gated share by transfer ID prefix or full 64-hex root hash (`allow = true|false`).
+    #[must_use]
     pub fn respond_approval(&self, id_hex: &str, allow: bool) -> Option<[u8; 32]> {
         self.inner.approvals.respond_by_id(id_hex, allow)
     }
