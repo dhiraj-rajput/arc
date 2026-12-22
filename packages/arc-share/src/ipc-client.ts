@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { resolveDaemonBinary } from "./binary.js";
+import { isObjectRecord, resolveIpcEndpoint, versionsCompatible } from "./ipc-endpoint.js";
+import { IpcError } from "./ipc-error.js";
+import { LineFramer, MAX_IPC_LINE_BYTES } from "./ipc-framing.js";
 import {
   type Handshake,
   type HandshakeParams,
@@ -16,89 +18,15 @@ import {
 } from "./ipc-types.js";
 import { daemonLogPath, type SpawnedDaemon, spawnDaemonProcess } from "./spawn-daemon.js";
 
-export const MAX_IPC_LINE_BYTES = 1_048_576;
+export { resolveIpcEndpoint } from "./ipc-endpoint.js";
+export { IpcError } from "./ipc-error.js";
+export { MAX_IPC_LINE_BYTES } from "./ipc-framing.js";
 
-type IpcErrorCode =
-  | "CONNECTION_FAILED"
-  | "TIMEOUT"
-  | "LINE_TOO_LARGE"
-  | "MALFORMED_JSON"
-  | "RPC_ERROR"
-  | "VERSION_MISMATCH"
-  | "CLOSED";
-
-interface IpcErrorDetails {
-  rpcCode?: number | undefined;
-  data?: JsonValue | undefined;
-  clientVersion?: string | undefined;
-  daemonVersion?: string | undefined;
-  offerRestart?: boolean | undefined;
-  causeCode?: string | undefined;
-}
-
-export class IpcError extends Error {
-  readonly code: IpcErrorCode;
-  readonly details: IpcErrorDetails;
-
-  constructor(code: IpcErrorCode, message: string, details: IpcErrorDetails = {}) {
-    super(message);
-    this.name = "IpcError";
-    this.code = code;
-    this.details = details;
-  }
-}
-
-export function resolveIpcEndpoint(
-  env: NodeJS.ProcessEnv = process.env,
-  platform: string = process.platform,
-): string {
-  const explicit = env.ARC_IPC_PATH?.trim();
-  if (explicit && explicit.length > 0) {
-    return explicit;
-  }
-
-  if (platform === "win32") {
-    const rawUser = env.USERNAME || env.USER || "default";
-    const safeUser = rawUser.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
-    return `\\\\.\\pipe\\arc-arcd-${safeUser}`;
-  }
-
-  const xdgRuntime = env.XDG_RUNTIME_DIR?.trim();
-  if (xdgRuntime && xdgRuntime.length > 0) {
-    return path.join(xdgRuntime, "arc", "arcd.sock");
-  }
-
-  const tmpBase = env.TMPDIR?.trim() || os.tmpdir();
-  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  return path.join(tmpBase, `arc-${uid}`, "arcd.sock");
-}
-
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parseSemverPair(version: string): [number, number] | null {
-  const match = /^v?(\d+)\.(\d+)/.exec(version.trim());
-  if (!match || match[1] === undefined || match[2] === undefined) {
-    return null;
-  }
-  return [Number.parseInt(match[1], 10), Number.parseInt(match[2], 10)];
-}
-
-function versionsCompatible(clientVersion: string, daemonVersion: string): boolean {
-  const client = parseSemverPair(clientVersion);
-  const daemon = parseSemverPair(daemonVersion);
-  if (!client || !daemon) {
-    return clientVersion.trim() === daemonVersion.trim();
-  }
-  if (client[0] !== daemon[0]) {
-    return false;
-  }
-  if (client[0] === 0 && client[1] !== daemon[1]) {
-    return false;
-  }
-  return true;
-}
+const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
+const WIN_PIPE_RETRIES = 6;
+const WIN_PIPE_RETRY_MS = 40;
+/** Printed by `arcd` when another instance already holds the data directory. */
+const DAEMON_LOCKED_MESSAGE = "daemon already running";
 
 interface PendingCall {
   resolve: (value: unknown) => void;
@@ -112,6 +40,7 @@ export interface IpcClientOptions {
   platform?: string | undefined;
   maxLineBytes?: number | undefined;
   requestTimeoutMs?: number | undefined;
+  connectTimeoutMs?: number | undefined;
   onNotification?: ((notification: JsonRpcNotification) => void) | undefined;
   onProtocolError?: ((err: IpcError) => void) | undefined;
 }
@@ -123,26 +52,104 @@ export interface ConnectOrSpawnOptions extends IpcClientOptions {
   spawnDaemon?: ((binPath: string, args: string[], env: NodeJS.ProcessEnv) => void) | undefined;
 }
 
-/** Printed by `arcd` when another instance already holds the data directory. */
-const DAEMON_LOCKED_MESSAGE = "daemon already running";
+function parseRpcError(raw: unknown): JsonRpcError | null {
+  if (!isObjectRecord(raw) || typeof raw.code !== "number" || typeof raw.message !== "string") {
+    return null;
+  }
+  return {
+    code: raw.code,
+    message: raw.message,
+    ...(raw.data !== undefined ? { data: raw.data as JsonValue } : {}),
+  };
+}
+
+function connectSocketOnce(
+  endpoint: string,
+  connectTimeoutMs: number,
+  options: IpcClientOptions,
+): Promise<IpcClient> {
+  return new Promise<IpcClient>((resolve, reject) => {
+    const socket = net.createConnection(endpoint);
+    let settled = false;
+    const timer =
+      connectTimeoutMs > 0
+        ? setTimeout(() => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            socket.removeListener("connect", onConnect);
+            socket.removeListener("error", onError);
+            socket.destroy();
+            reject(
+              new IpcError(
+                "TIMEOUT",
+                `Timed out connecting to IPC at ${endpoint} after ${connectTimeoutMs}ms.`,
+              ),
+            );
+          }, connectTimeoutMs)
+        : undefined;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+      }
+      socket.removeListener("connect", onConnect);
+      socket.removeListener("error", onError);
+    };
+
+    const onError = (err: NodeJS.ErrnoException) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      socket.destroy();
+      reject(
+        new IpcError(
+          "CONNECTION_FAILED",
+          `Failed to connect to IPC at ${endpoint}: ${err.message}`,
+          { causeCode: err.code },
+        ),
+      );
+    };
+
+    const onConnect = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(IpcClient.fromSocket(socket, options));
+    };
+
+    socket.once("error", onError);
+    socket.once("connect", onConnect);
+  });
+}
 
 export class IpcClient {
   private readonly socket: net.Socket;
   private readonly maxLineBytes: number;
   private readonly defaultTimeoutMs: number;
+  private readonly framer: LineFramer;
   private readonly pending = new Map<JsonRpcId, PendingCall>();
   private readonly notificationListeners = new Set<(notification: JsonRpcNotification) => void>();
   private readonly protocolErrorListeners = new Set<(err: IpcError) => void>();
 
-  private pendingChunks: Buffer[] = [];
-  private pendingByteLen = 0;
   private nextId = 1;
   private closed = false;
+
+  /** @internal */
+  static fromSocket(socket: net.Socket, options: IpcClientOptions = {}): IpcClient {
+    return new IpcClient(socket, options);
+  }
 
   private constructor(socket: net.Socket, options: IpcClientOptions = {}) {
     this.socket = socket;
     this.maxLineBytes = options.maxLineBytes ?? MAX_IPC_LINE_BYTES;
     this.defaultTimeoutMs = options.requestTimeoutMs ?? 15_000;
+    this.framer = new LineFramer(this.maxLineBytes);
 
     if (options.onNotification) {
       this.notificationListeners.add(options.onNotification);
@@ -152,9 +159,13 @@ export class IpcClient {
     }
 
     this.socket.on("data", (chunk: Buffer) => {
-      this.handleData(chunk);
+      const frameErr = this.framer.push(chunk, (line) => this.handleLine(line));
+      if (frameErr) {
+        this.handleFatalProtocolError(frameErr);
+      }
     });
     this.socket.on("error", (err: NodeJS.ErrnoException) => {
+      this.closed = true;
       this.failAllPending(
         new IpcError("CONNECTION_FAILED", `IPC socket error: ${err.message}`, {
           causeCode: err.code,
@@ -167,42 +178,24 @@ export class IpcClient {
     });
   }
 
-  static connect(options: IpcClientOptions = {}): Promise<IpcClient> {
-    const endpoint = options.endpoint ?? resolveIpcEndpoint(options.env, options.platform);
-    return new Promise<IpcClient>((resolve, reject) => {
-      const socket = net.createConnection(endpoint);
-      let settled = false;
+  static async connect(options: IpcClientOptions = {}): Promise<IpcClient> {
+    const platform = options.platform ?? process.platform;
+    const endpoint = options.endpoint ?? resolveIpcEndpoint(options.env, platform);
+    const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    const attempts = platform === "win32" ? WIN_PIPE_RETRIES : 1;
 
-      const onError = (err: NodeJS.ErrnoException) => {
-        if (settled) {
-          return;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await connectSocketOnce(endpoint, connectTimeoutMs, options);
+      } catch (err) {
+        const code = err instanceof IpcError ? err.details.causeCode : undefined;
+        const transientPipe = platform === "win32" && (code === "EBUSY" || code === "EPIPE");
+        if (!transientPipe || attempt >= attempts) {
+          throw err;
         }
-        settled = true;
-        socket.removeListener("connect", onConnect);
-        socket.destroy();
-        reject(
-          new IpcError(
-            "CONNECTION_FAILED",
-            `Failed to connect to IPC at ${endpoint}: ${err.message}`,
-            {
-              causeCode: err.code,
-            },
-          ),
-        );
-      };
-
-      const onConnect = () => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        socket.removeListener("error", onError);
-        resolve(new IpcClient(socket, options));
-      };
-
-      socket.once("error", onError);
-      socket.once("connect", onConnect);
-    });
+        await new Promise((resolve) => setTimeout(resolve, WIN_PIPE_RETRY_MS * attempt));
+      }
+    }
   }
 
   static async connectOrSpawn(options: ConnectOrSpawnOptions = {}): Promise<IpcClient> {
@@ -211,7 +204,7 @@ export class IpcClient {
     const endpoint = options.endpoint ?? resolveIpcEndpoint(env, platform);
 
     try {
-      return await IpcClient.connect({ ...options, endpoint });
+      return await IpcClient.connect({ ...options, endpoint, platform });
     } catch (err) {
       const causeCode = err instanceof IpcError ? err.details.causeCode : undefined;
       if (causeCode !== "ENOENT" && causeCode !== "ECONNREFUSED") {
@@ -225,13 +218,13 @@ export class IpcClient {
         }
       }
 
-      const binPath = options.daemonBin ?? resolveDaemonBinary(env);
+      const binPath = options.daemonBin ?? resolveDaemonBinary(env, { platform });
       const daemonArgs = options.daemonArgs ?? [];
       let spawned: SpawnedDaemon | undefined;
       if (options.spawnDaemon) {
         options.spawnDaemon(binPath, daemonArgs, env);
       } else {
-        spawned = spawnDaemonProcess(binPath, daemonArgs, env, daemonLogPath(endpoint));
+        spawned = spawnDaemonProcess(binPath, daemonArgs, env, daemonLogPath(endpoint, env));
       }
 
       // The first start creates the device identity, which is deliberately slow.
@@ -244,7 +237,7 @@ export class IpcClient {
         await new Promise((r) => setTimeout(r, delayMs));
         delayMs = Math.min(delayMs * 2, 200);
         try {
-          return await IpcClient.connect({ ...options, endpoint });
+          return await IpcClient.connect({ ...options, endpoint, platform });
         } catch (retryErr) {
           lastError = retryErr;
         }
@@ -363,75 +356,13 @@ export class IpcClient {
     });
   }
 
-  notify<TParams = unknown>(method: string, params?: TParams): void {
-    if (this.closed || this.socket.destroyed) {
-      return;
-    }
-    const payload =
-      params === undefined ? { jsonrpc: "2.0", method } : { jsonrpc: "2.0", method, params };
-    const line = `${JSON.stringify(payload)}\n`;
-    if (Buffer.byteLength(line, "utf8") <= this.maxLineBytes) {
-      this.socket.write(line, "utf8");
-    }
-  }
-
   close(): void {
     this.closed = true;
-    this.pendingChunks = [];
-    this.pendingByteLen = 0;
+    this.framer.reset();
     this.failAllPending(new IpcError("CLOSED", "IPC client closed."));
     if (!this.socket.destroyed) {
       this.socket.end();
       this.socket.destroy();
-    }
-  }
-
-  private handleData(chunk: Buffer): void {
-    let offset = 0;
-
-    while (offset < chunk.length) {
-      const nlIndex = chunk.indexOf(0x0a, offset);
-      if (nlIndex === -1) {
-        const remaining = chunk.length - offset;
-        if (this.pendingByteLen + remaining > this.maxLineBytes) {
-          this.handleFatalProtocolError(
-            new IpcError(
-              "LINE_TOO_LARGE",
-              `Incoming IPC line exceeded ${this.maxLineBytes} byte limit.`,
-            ),
-          );
-          return;
-        }
-        this.pendingChunks.push(offset === 0 ? chunk : chunk.subarray(offset));
-        this.pendingByteLen += remaining;
-        return;
-      }
-
-      const segmentLen = nlIndex - offset;
-      if (this.pendingByteLen + segmentLen > this.maxLineBytes) {
-        this.handleFatalProtocolError(
-          new IpcError(
-            "LINE_TOO_LARGE",
-            `Incoming IPC line exceeded ${this.maxLineBytes} byte limit.`,
-          ),
-        );
-        return;
-      }
-
-      const segment = chunk.subarray(offset, nlIndex);
-      const lineBuffer =
-        this.pendingChunks.length === 0
-          ? segment
-          : Buffer.concat([...this.pendingChunks, segment], this.pendingByteLen + segmentLen);
-
-      this.pendingChunks = [];
-      this.pendingByteLen = 0;
-      offset = nlIndex + 1;
-
-      const line = lineBuffer.toString("utf8").replace(/\r$/, "");
-      if (line.length > 0) {
-        this.handleLine(line);
-      }
     }
   }
 
@@ -462,7 +393,11 @@ export class IpcClient {
         ...(parsed.params !== undefined ? { params: parsed.params as JsonValue } : {}),
       };
       for (const listener of this.notificationListeners) {
-        listener(notification);
+        try {
+          listener(notification);
+        } catch {
+          // Isolate listener errors so other subscribers and pending calls still receive frames.
+        }
       }
       return;
     }
@@ -477,7 +412,13 @@ export class IpcClient {
 
     if (response.id === null) {
       if ("error" in response) {
-        const rpcErr: JsonRpcError = response.error;
+        const rpcErr = parseRpcError(response.error);
+        if (!rpcErr) {
+          this.handleFatalProtocolError(
+            new IpcError("MALFORMED_JSON", "Invalid JSON-RPC error object."),
+          );
+          return;
+        }
         this.handleFatalProtocolError(
           new IpcError("RPC_ERROR", rpcErr.message, {
             rpcCode: rpcErr.code,
@@ -498,10 +439,15 @@ export class IpcClient {
     }
 
     if ("error" in response) {
+      const rpcErr = parseRpcError(response.error);
+      if (!rpcErr) {
+        pendingCall.reject(new IpcError("MALFORMED_JSON", "Invalid JSON-RPC error object."));
+        return;
+      }
       pendingCall.reject(
-        new IpcError("RPC_ERROR", response.error.message, {
-          rpcCode: response.error.code,
-          data: response.error.data,
+        new IpcError("RPC_ERROR", rpcErr.message, {
+          rpcCode: rpcErr.code,
+          data: rpcErr.data,
         }),
       );
       return;
@@ -512,10 +458,13 @@ export class IpcClient {
 
   private handleFatalProtocolError(err: IpcError): void {
     this.closed = true;
-    this.pendingChunks = [];
-    this.pendingByteLen = 0;
+    this.framer.reset();
     for (const listener of this.protocolErrorListeners) {
-      listener(err);
+      try {
+        listener(err);
+      } catch {
+        // Isolate listener errors during fatal teardown.
+      }
     }
     this.failAllPending(err);
     if (!this.socket.destroyed) {

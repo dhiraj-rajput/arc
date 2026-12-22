@@ -2,7 +2,16 @@
  * Dino Dash. Horizontal positions are in cells; heights are in half-block pixels above the
  * ground.
  */
-import type { Canvas, Color } from "./canvas.js";
+import type { Canvas } from "./canvas.js";
+import {
+  BIRD_ALTITUDES,
+  DINO_COLOR,
+  DUCKING,
+  type ObstacleKind,
+  SHAPES,
+  STANDING,
+  spriteWidth,
+} from "./dino-sprites.js";
 import type { Game, GameStatus, Input } from "./game.js";
 import { nextInt, nextRandom, seedRng } from "./rng.js";
 
@@ -31,8 +40,6 @@ const CELLS_PER_POINT = 3;
 export const DUCK_TAP_MS = 600;
 /** Once ducking, the duck is released after this much silence (docs/ARC-PLAN.md §8.2). */
 export const DUCK_REPEAT_MS = 250;
-
-type ObstacleKind = "small" | "tall" | "cluster" | "bird";
 
 export interface Obstacle {
   readonly kind: ObstacleKind;
@@ -64,76 +71,6 @@ interface Box {
   readonly top: number;
 }
 
-interface Shape {
-  readonly frames: readonly (readonly string[])[];
-  readonly color: Color;
-  /** Hitbox inside the sprite, a little smaller than the drawing. */
-  readonly hit: { readonly x: number; readonly width: number; readonly height: number };
-}
-
-const CACTUS_COLOR = 0x3fa34d;
-
-const SHAPES: Readonly<Record<ObstacleKind, Shape>> = {
-  small: {
-    frames: [[".#.", "##.", "###", ".##", ".#.", ".#."]],
-    color: CACTUS_COLOR,
-    hit: { x: 0, width: 3, height: 6 },
-  },
-  tall: {
-    frames: [["..#..", "..#.#", "#.#.#", "#.#.#", "#.###", "###..", "..#..", "..#..", "..#.."]],
-    color: CACTUS_COLOR,
-    hit: { x: 1, width: 3, height: 9 },
-  },
-  cluster: {
-    frames: [[".#....#.", ".#.#..#.", "##.#..##", "######.#", ".#.####.", ".#.#..#.", ".#.#..#."]],
-    color: CACTUS_COLOR,
-    hit: { x: 1, width: 6, height: 7 },
-  },
-  bird: {
-    frames: [
-      ["...#....", ".#.##...", "########", "...###..", "........"],
-      ["........", ".#......", "########", "...###..", "...##..."],
-    ],
-    color: 0xd9a441,
-    hit: { x: 2, width: 4, height: 5 },
-  },
-};
-
-/** Low birds must be jumped, middle birds ducked under, high birds ignored. */
-const BIRD_ALTITUDES = [1, 7, 13] as const;
-
-const DINO_COLOR = 0xb8e07c;
-const STANDING = [
-  [
-    ".....####",
-    ".....#.##",
-    ".....####",
-    ".....##..",
-    "#...###..",
-    "##.#####.",
-    "########.",
-    ".######..",
-    "..#..#...",
-    "..##.##..",
-  ],
-  [
-    ".....####",
-    ".....#.##",
-    ".....####",
-    ".....##..",
-    "#...###..",
-    "##.#####.",
-    "########.",
-    ".######..",
-    "..##.#...",
-    ".....##..",
-  ],
-] as const;
-const DUCKING = [
-  ["#...........", "##......####", "#########.##", ".###########", "..######....", "..##..#....."],
-  ["#...........", "##......####", "#########.##", ".###########", "..######....", "...#..##...."],
-] as const;
-
 export function isDucking(state: DinoState): boolean {
   return state.duckHeld || state.duckMs > 0;
 }
@@ -157,10 +94,6 @@ export function obstacleBox(obstacle: Obstacle): Box {
 
 function overlaps(a: Box, b: Box): boolean {
   return a.left < b.right && b.left < a.right && a.bottom < b.top && b.bottom < a.top;
-}
-
-function spriteWidth(kind: ObstacleKind): number {
-  return SHAPES[kind].frames[0]?.[0]?.length ?? 0;
 }
 
 function spawn(

@@ -1,15 +1,17 @@
 //! Generating the files a run transfers.
 
-use super::{
-    Config, FSYNC_THRESHOLD_BYTES, MIB, MIXED_LARGE_BYTES, MIXED_MEDIUM_BYTES, MIXED_MEDIUM_COUNT,
-    MIXED_SMALL_COUNT, SMALL_FILE_BYTES, WorkloadKind,
-};
-use anyhow::{Context, Result, anyhow};
-use arc_safety::sanitize_rel_path;
 use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     path::Path,
+};
+
+use anyhow::{Context, Result, anyhow};
+use arc_safety::sanitize_rel_path;
+
+use super::{
+    Config, MIB, MIXED_LARGE_BYTES, MIXED_MEDIUM_BYTES, MIXED_MEDIUM_COUNT, MIXED_SMALL_COUNT,
+    SMALL_FILE_BYTES, WorkloadKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +79,8 @@ pub(super) fn total_spec_bytes(specs: &[WorkloadFileSpec]) -> Result<u64> {
 }
 
 /// Fills `buf` with non-compressible pseudo-random bytes using `SplitMix64` and writes `total_bytes`.
+///
+/// Flush behavior is uniform across all file sizes (no size-dependent `sync_all` asymmetry).
 pub(super) fn write_random_file(
     path: &Path,
     total_bytes: u64,
@@ -117,9 +121,6 @@ pub(super) fn write_random_file(
     }
 
     writer.flush()?;
-    if total_bytes >= FSYNC_THRESHOLD_BYTES {
-        writer.get_ref().sync_all()?;
-    }
     Ok(())
 }
 

@@ -45,6 +45,18 @@ impl DaemonIdentityManager {
         ContactsListResult { contacts }
     }
 
+    /// Lists paired contacts eligible for presence probing (excludes `TrustMode::Block`).
+    #[must_use]
+    pub fn list_probeable_contacts(&self) -> Vec<ContactSummary> {
+        let guard = self.lock();
+        guard
+            .trust
+            .contacts()
+            .filter(|c| !matches!(c.trust, TrustMode::Block))
+            .map(contact_summary)
+            .collect()
+    }
+
     /// Returns `true` if `endpoint` is a device of a paired contact that is not blocked or revoked.
     #[must_use]
     pub fn is_trusted_contact(&self, endpoint: &EndpointId) -> bool {

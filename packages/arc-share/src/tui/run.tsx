@@ -1,18 +1,36 @@
 import { render } from "ink";
-import { cancelRunningTransfers, gameEventsFrom, loadGames } from "../games.js";
-import type { IpcConnectionLike } from "../runtime.js";
+import {
+  cancelRunningTransfers,
+  type GameExitReason,
+  type GameName,
+  gameEventsFrom,
+  loadGames,
+} from "../games.js";
+import { errMessage, type IpcConnectionLike } from "../runtime.js";
 import { parseBool } from "../settings.js";
-import { App } from "./app.js";
+import { App, TRANSFERS_INDEX } from "./app.js";
+
+export interface TuiIo {
+  stdout?: NodeJS.WriteStream;
+  stdin?: NodeJS.ReadStream;
+  reconnect?: () => Promise<IpcConnectionLike>;
+}
 
 /** Plays the Waiting Room full screen; it reacts to offers and to the transfer ending. */
-async function playWaitingRoom(conn: IpcConnectionLike | undefined): Promise<void> {
+async function playWaitingRoom(
+  conn: IpcConnectionLike | undefined,
+  gameName: GameName,
+  io: TuiIo,
+): Promise<GameExitReason> {
   const games = await loadGames();
   const stored = await conn
     ?.call<{ value?: string }>("config.get", { key: "ui.ascii-games" })
     .catch(() => undefined);
-  await games.playGame("dino", {
+  return games.playGame(gameName, {
     embedded: true,
     ascii: parseBool(stored?.value, false),
+    ...(io.stdin ? { stdin: io.stdin } : {}),
+    ...(io.stdout ? { stdout: io.stdout } : {}),
     ...(conn
       ? {
           subscribe: gameEventsFrom(conn),
@@ -27,18 +45,21 @@ export async function runTui(
   conn: IpcConnectionLike,
   version: string,
   sharePaths: string[] = [],
-  io: { stdout?: NodeJS.WriteStream; stdin?: NodeJS.ReadStream } = {},
+  io: TuiIo = {},
 ): Promise<void> {
   let paths = sharePaths;
+  let initialScreen: number | undefined;
   for (;;) {
-    let wantsGame = false;
+    let requestedGame: GameName | undefined;
     const instance = render(
       <App
         conn={conn}
         version={version}
         sharePaths={paths}
-        onGame={() => {
-          wantsGame = true;
+        {...(initialScreen !== undefined ? { initialScreen } : {})}
+        {...(io.reconnect ? { reconnect: io.reconnect } : {})}
+        onGame={(game) => {
+          requestedGame = game;
         }}
       />,
       {
@@ -48,14 +69,18 @@ export async function runTui(
       },
     );
     await instance.waitUntilExit();
-    if (!wantsGame) {
+    if (!requestedGame) {
       return;
     }
     paths = [];
+    initialScreen = TRANSFERS_INDEX;
     try {
-      await playWaitingRoom(conn);
+      const reason = await playWaitingRoom(conn, requestedGame, io);
+      if (reason === "quit-ui") {
+        return;
+      }
     } catch (err) {
-      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      process.stderr.write(`${errMessage(err)}\n`);
       return;
     }
   }

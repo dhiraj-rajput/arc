@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-/// Errors returned by [`crate::ArcStore`], [`crate::RangeBitfield`], and storage helpers.
+/// Errors returned by [`crate::ArcStore`] and storage helpers.
 #[derive(Debug, Error)]
 pub enum StorageError {
     /// Generic `redb` error.

@@ -51,13 +51,6 @@ pub enum CoreError {
         offer_id: String,
     },
 
-    /// Peer repeated a previously declined offer within the cooldown window.
-    #[error("offer from peer {peer} dropped during decline cooldown")]
-    DeclinedCooldown {
-        /// Hex-encoded peer endpoint identifier.
-        peer: String,
-    },
-
     /// No source paths were provided to send.
     #[error("send requires at least one path")]
     EmptyPaths,
@@ -109,13 +102,6 @@ pub enum CoreError {
     /// Data-plane transfer failure.
     #[error("data plane error: {0}")]
     DataPlane(String),
-
-    /// Offer was declined by the receiver.
-    #[error("offer declined: {reason}")]
-    Declined {
-        /// Sanitized decline reason.
-        reason: String,
-    },
 
     /// Offer or transfer was cancelled.
     #[error("transfer cancelled")]

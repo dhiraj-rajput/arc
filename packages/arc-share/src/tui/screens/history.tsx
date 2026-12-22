@@ -1,10 +1,11 @@
 import { Box, Text, useInput } from "ink";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { formatBytes, timeAgo } from "../../format.js";
-import type { HistoryEntry, HistoryResult } from "../../generated/ipc.js";
+import type { HistoryEntry, HistoryResult } from "../../ipc-types.js";
+import { errMessage } from "../../runtime.js";
 import { useSelection } from "../list-keys.js";
 import type { ScreenProps } from "../types.js";
-import { clean, Empty, Row } from "../widgets.js";
+import { clean, Empty, Row, ScrollHint, useViewport } from "../widgets.js";
 
 const LIMIT = 100;
 
@@ -12,60 +13,69 @@ const LIMIT = 100;
 const shortName = (name: string): string =>
   /^[0-9a-f]{32,}$/i.test(name) ? `${name.slice(0, 12)}…` : name;
 
-export function HistoryScreen({ conn, active, say }: ScreenProps) {
+export function HistoryScreen({ conn, say }: ScreenProps) {
   const [entries, setEntries] = useState<HistoryEntry[] | undefined>();
-  const selected = useSelection(entries?.length ?? 0, active);
-
-  const load = useCallback(async () => {
-    try {
-      const result = await conn.call<HistoryResult>("history", { limit: LIMIT });
-      setEntries(result.entries);
-    } catch (err) {
-      setEntries([]);
-      say(`history failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }, [conn, say]);
+  const [runId, setRunId] = useState(0);
+  const selected = useSelection(entries?.length ?? 0, true);
+  const view = useViewport(entries?.length ?? 0, selected, 2);
 
   useEffect(() => {
-    if (active) {
-      void load();
-    }
-  }, [active, load]);
+    let cancelled = false;
+    conn.call<HistoryResult>("history", { limit: LIMIT }).then(
+      (result) => {
+        if (!cancelled) {
+          setEntries(result.entries);
+        }
+      },
+      (err) => {
+        if (!cancelled) {
+          setEntries([]);
+          say(`history failed: ${errMessage(err)}`);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [conn, say, runId]);
 
-  useInput(
-    (input) => {
-      if (input === "r") {
-        void load();
-      }
-    },
-    { isActive: active },
-  );
+  useInput((input) => {
+    if (input === "r") {
+      setRunId((n) => n + 1);
+    }
+  });
 
   if (entries === undefined || entries.length === 0) {
     return <Empty loaded={entries !== undefined} text="No transfers have finished yet." />;
   }
   const now = Math.floor(Date.now() / 1000);
+  const visible = entries.slice(view.start, view.end);
   return (
     <Box flexDirection="column">
-      {entries.map((entry, index) => (
-        <Box key={`${entry.transferId}-${entry.completedAtUnix}`} flexDirection="column">
-          <Row selected={index === selected}>
-            <Text color={entry.status === "completed" ? "green" : "red"}>
-              {entry.status === "completed" ? "✓" : "✗"}
-            </Text>{" "}
-            {entry.direction === "send" ? "↑" : "↓"} {shortName(clean(entry.peerOrTicket))}{" "}
-            <Text dimColor>
-              {entry.files} {entry.files === 1 ? "file" : "files"} · {formatBytes(entry.totalBytes)}{" "}
-              · {timeAgo(entry.completedAtUnix, now)}
-            </Text>
-          </Row>
-          {index === selected && (
-            <Box paddingLeft={4}>
-              <Text dimColor>{clean(entry.destPath)}</Text>
-            </Box>
-          )}
-        </Box>
-      ))}
+      <ScrollHint count={view.above} direction="up" />
+      {visible.map((entry, offset) => {
+        const index = view.start + offset;
+        return (
+          <Box key={`${entry.transferId}-${entry.completedAtUnix}`} flexDirection="column">
+            <Row selected={index === selected}>
+              <Text color={entry.status === "completed" ? "green" : "red"}>
+                {entry.status === "completed" ? "✓" : "✗"}
+              </Text>{" "}
+              {entry.direction === "send" ? "↑" : "↓"} {shortName(clean(entry.peerOrTicket))}{" "}
+              <Text dimColor>
+                {entry.files} {entry.files === 1 ? "file" : "files"} ·{" "}
+                {formatBytes(entry.totalBytes)} · {timeAgo(entry.completedAtUnix, now)}
+              </Text>
+            </Row>
+            {index === selected && (
+              <Box paddingLeft={4}>
+                <Text dimColor>{clean(entry.destPath)}</Text>
+              </Box>
+            )}
+          </Box>
+        );
+      })}
+      <ScrollHint count={view.below} direction="down" />
     </Box>
   );
 }

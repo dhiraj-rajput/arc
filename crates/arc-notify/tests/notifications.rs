@@ -339,3 +339,150 @@ async fn push_redacted_variants_bell_stdout_and_timeout() {
         Err(NotifyError::PushFailed(_))
     ));
 }
+
+struct InvalidConfigPushTransport {
+    attempts: Arc<AtomicUsize>,
+}
+
+impl PushTransport for InvalidConfigPushTransport {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _auth_token: Option<&'a str>,
+        _json_body: &'a str,
+        _timeout: Duration,
+    ) -> BoxFuture<'a, Result<(), NotifyError>> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(NotifyError::InvalidConfig("bad url".to_owned())) })
+    }
+}
+
+#[tokio::test]
+async fn push_rejects_header_injection_and_does_not_retry_invalid_config() {
+    let payload = NotificationPayload::security_alert("check");
+
+    // CR/LF in path or auth token must be rejected as InvalidConfig.
+    let bad_path = PushHookNotifier::with_http(PushHookConfig {
+        endpoint_url: "http://127.0.0.1:80/hook\r\nX-Injected: 1".to_owned(),
+        max_retries: 3,
+        ..PushHookConfig::default()
+    });
+    assert!(matches!(
+        bad_path.notify(&payload).await,
+        Err(NotifyError::InvalidConfig(_))
+    ));
+
+    let bad_token = PushHookNotifier::with_http(PushHookConfig {
+        endpoint_url: "http://127.0.0.1:80/hook".to_owned(),
+        auth_token: Some("tok\r\nX-Evil: 1".to_owned()),
+        max_retries: 3,
+        ..PushHookConfig::default()
+    });
+    assert!(matches!(
+        bad_token.notify(&payload).await,
+        Err(NotifyError::InvalidConfig(_))
+    ));
+
+    // InvalidConfig must not be retried even when max_retries > 1.
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let notifier = PushHookNotifier::new(
+        PushHookConfig {
+            endpoint_url: "http://127.0.0.1:9/hook".to_owned(),
+            max_retries: 5,
+            ..PushHookConfig::default()
+        },
+        Arc::new(InvalidConfigPushTransport {
+            attempts: Arc::clone(&attempts),
+        }),
+    );
+    assert!(matches!(
+        notifier.notify(&payload).await,
+        Err(NotifyError::InvalidConfig(_))
+    ));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    // TerminalBellNotifier caps recorded history at 64 entries.
+    let bell = TerminalBellNotifier::new(false);
+    for idx in 0..80 {
+        let p = NotificationPayload::security_alert(&format!("msg-{idx}"));
+        bell.notify(&p).await.unwrap();
+    }
+    let msgs = bell.recorded_messages();
+    assert_eq!(msgs.len(), 64);
+    assert!(msgs.last().unwrap().contains("msg-79"));
+}
+
+#[tokio::test]
+async fn http_push_handles_chunked_status_errors_and_invalid_urls() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let payload = NotificationPayload::security_alert("http test");
+
+    // Non-http schemes and empty host rejected as InvalidConfig.
+    for bad_url in [
+        "https://example.com/hook",
+        "http:///only-path",
+        "http://",
+        "ftp://127.0.0.1/hook",
+    ] {
+        let hook = PushHookNotifier::with_http(PushHookConfig {
+            endpoint_url: bad_url.to_owned(),
+            max_retries: 2,
+            ..PushHookConfig::default()
+        });
+        assert!(matches!(
+            hook.notify(&payload).await,
+            Err(NotifyError::InvalidConfig(_))
+        ));
+    }
+
+    // Chunked 200 OK response (split byte-by-byte across reads) succeeds.
+    let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ok_addr = ok_listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = ok_listener.accept().await.unwrap();
+        let mut req_buf = [0u8; 512];
+        let _ = stream.read(&mut req_buf).await;
+        for chunk in [
+            b"HTTP/1.1 ".as_slice(),
+            b"200 OK\r\n",
+            b"Content-Length: 0\r\n\r\n",
+        ] {
+            let _ = stream.write_all(chunk).await;
+            let _ = stream.flush().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    let ok_hook = PushHookNotifier::with_http(PushHookConfig {
+        endpoint_url: format!("http://{ok_addr}/notify"),
+        auth_token: Some("valid-token".to_owned()),
+        timeout_ms: 2_000,
+        max_retries: 1,
+        ..PushHookConfig::default()
+    });
+    ok_hook.notify(&payload).await.unwrap();
+    server.await.unwrap();
+
+    // 500 Internal Server Error returns PushFailed.
+    let err_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let err_addr = err_listener.local_addr().unwrap();
+    let err_server = tokio::spawn(async move {
+        let (mut stream, _) = err_listener.accept().await.unwrap();
+        let mut req_buf = [0u8; 512];
+        let _ = stream.read(&mut req_buf).await;
+        let _ = stream
+            .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
+            .await;
+    });
+    let err_hook = PushHookNotifier::with_http(PushHookConfig {
+        endpoint_url: format!("http://{err_addr}/notify"),
+        timeout_ms: 2_000,
+        max_retries: 1,
+        ..PushHookConfig::default()
+    });
+    assert!(matches!(
+        err_hook.notify(&payload).await,
+        Err(NotifyError::PushFailed(_))
+    ));
+    err_server.await.unwrap();
+}

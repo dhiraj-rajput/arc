@@ -1,14 +1,17 @@
 //! Passphrase-encrypted key file.
 
-use super::{KeyStorage, check_keyfile_permissions, open_private_file};
-use crate::error::IdentityError;
-use crate::keys::{DeviceKeypair, IdentityKeypair};
-use serde::{Deserialize, Serialize};
-use std::fmt;
-use std::fs::{self};
+use std::fmt::{self, Write as _};
+use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use super::{KeyStorage, check_keyfile_permissions, open_private_file};
+use crate::error::IdentityError;
+use crate::keys::{DeviceKeypair, IdentityKeypair, fill_random_bytes};
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 struct KeyBundleFile {
@@ -17,11 +20,35 @@ struct KeyBundleFile {
     device_secret: Option<[u8; 32]>,
 }
 
+struct TempFileGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl TempFileGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path, active: true }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Passphrase-encrypted keyfile store using `age::scrypt` with strict `0600` Unix mode enforcement (`G11`).
 #[derive(Clone)]
 pub struct AgeFileKeyStore {
     path: PathBuf,
     passphrase: Zeroizing<String>,
+    io_lock: Arc<Mutex<()>>,
 }
 
 impl fmt::Debug for AgeFileKeyStore {
@@ -29,7 +56,7 @@ impl fmt::Debug for AgeFileKeyStore {
         f.debug_struct("AgeFileKeyStore")
             .field("path", &self.path)
             .field("passphrase", &"[REDACTED]")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -43,6 +70,7 @@ impl AgeFileKeyStore {
         Ok(Self {
             path,
             passphrase: Zeroizing::new(pass),
+            io_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -50,6 +78,12 @@ impl AgeFileKeyStore {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn lock_io(&self) -> Result<std::sync::MutexGuard<'_, ()>, IdentityError> {
+        self.io_lock
+            .lock()
+            .map_err(|_| IdentityError::Crypto("keyfile mutex poisoned".to_owned()))
     }
 
     fn read_bundle(&self) -> Result<Option<KeyBundleFile>, IdentityError> {
@@ -102,33 +136,40 @@ impl AgeFileKeyStore {
         let ciphertext = age::encrypt(&recipient, &encoded)
             .map_err(|e| IdentityError::Crypto(format!("age encrypt failed: {e}")))?;
 
-        let tmp_name = format!(
-            ".{}.tmp.{}",
-            self.path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("identity"),
-            std::process::id()
-        );
-        let tmp_path = self.path.with_file_name(tmp_name);
+        let mut nonce = [0u8; 8];
+        fill_random_bytes(&mut nonce)?;
+        let mut nonce_hex = String::with_capacity(16);
+        for b in nonce {
+            let _ = write!(nonce_hex, "{b:02x}");
+        }
+        let base = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("identity");
+        let tmp_path = self.path.with_file_name(format!(".{base}.tmp.{nonce_hex}"));
+        let mut cleanup = TempFileGuard::new(tmp_path.clone());
         {
             let mut file = open_private_file(&tmp_path)?;
             file.write_all(&ciphertext)?;
             file.sync_all()?;
         }
         fs::rename(&tmp_path, &self.path)?;
+        cleanup.disarm();
         Ok(())
     }
 }
 
 impl KeyStorage for AgeFileKeyStore {
     fn load_identity(&self) -> Result<Option<IdentityKeypair>, IdentityError> {
+        let _guard = self.lock_io()?;
         Ok(self
             .read_bundle()?
             .and_then(|b| b.identity_secret.map(IdentityKeypair::from_secret_bytes)))
     }
 
     fn save_identity(&self, identity: &IdentityKeypair) -> Result<(), IdentityError> {
+        let _guard = self.lock_io()?;
         let mut bundle = self.read_bundle()?.unwrap_or(KeyBundleFile {
             version: 1,
             identity_secret: None,
@@ -139,12 +180,14 @@ impl KeyStorage for AgeFileKeyStore {
     }
 
     fn load_device(&self) -> Result<Option<DeviceKeypair>, IdentityError> {
+        let _guard = self.lock_io()?;
         Ok(self
             .read_bundle()?
             .and_then(|b| b.device_secret.map(DeviceKeypair::from_secret_bytes)))
     }
 
     fn save_device(&self, device: &DeviceKeypair) -> Result<(), IdentityError> {
+        let _guard = self.lock_io()?;
         let mut bundle = self.read_bundle()?.unwrap_or(KeyBundleFile {
             version: 1,
             identity_secret: None,

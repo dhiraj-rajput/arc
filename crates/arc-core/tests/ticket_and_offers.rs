@@ -67,8 +67,13 @@ async fn ticket_send_and_get_flow_with_fakes() {
         )
     }));
 
-    // Advancing past ticket TTL rejects the ticket deterministically.
+    // Within the 1-hour peer clock-skew window (E17), the ticket is still accepted.
     receiver.clock().advance(DEFAULT_OFFER_TTL_SECS);
+    let skew_ok = receiver.get_by_ticket(&ticket, &out_dir).await.unwrap();
+    assert_eq!(skew_ok.bytes_received, 2048);
+
+    // Advancing past TTL + DEFAULT_CLOCK_SKEW_SECS rejects the ticket deterministically.
+    receiver.clock().advance(arc_proto::DEFAULT_CLOCK_SKEW_SECS);
     let expired_err = receiver.get_by_ticket(&ticket, &out_dir).await.unwrap_err();
     assert!(matches!(
         expired_err,
@@ -378,4 +383,75 @@ fn real_fs_clock_and_endpoint_id_parsing() {
     assert_eq!(RealFs.scan_path(&sample).unwrap().len(), 1);
     assert!(RealFs.available_space(&sub).unwrap() > 0);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn multi_path_send_rejects_colliding_basenames_and_propagates_lan_only() {
+    let sender = make_engine(0x41);
+    sender.fs().insert_file("/dir_a/dup.txt", b"aaa".to_vec());
+    sender.fs().insert_file("/dir_b/dup.txt", b"bbb".to_vec());
+
+    let err = sender
+        .send(
+            &[
+                PathBuf::from("/dir_a/dup.txt"),
+                PathBuf::from("/dir_b/dup.txt"),
+            ],
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CoreError::Safety(arc_safety::SafetyError::InvalidPath(_))
+    ));
+
+    // Verify lan_only propagates on outbound cancel and on transport-level lan_only decline.
+    sender.fs().insert_file("/dir_a/unique.txt", b"ok".to_vec());
+    let receiver = ArcEngine::new(
+        FakeTransport::new([0x42; 32]),
+        sender.data_plane().clone(),
+        FakeClock::new(10_000),
+        FakeFs::new(10_000_000),
+        RecordingEventSink::new(),
+    );
+    receiver.transport().set_lan_only(true);
+
+    let sent = sender
+        .send(
+            &[PathBuf::from("/dir_a/unique.txt")],
+            Some(receiver.endpoint_id()),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let sent_offer_wire = sender.transport().sent_wires().pop().unwrap();
+    assert!(sent_offer_wire.lan_only);
+    let WireMessage::Offer(summary) = sent_offer_wire.message else {
+        panic!("expected Offer");
+    };
+    let offer_id = summary.offer_id;
+
+    // Outbound cancel_offer propagates lan_only=true and revokes share on DataPlane.
+    sender.cancel(&sent.transfer_id).await.unwrap();
+    let cancel_wire = sender.transport().sent_wires().pop().unwrap();
+    assert!(cancel_wire.lan_only);
+    assert!(matches!(cancel_wire.message, WireMessage::Cancel { .. }));
+    assert!(
+        sender
+            .data_plane()
+            .revoked_shares()
+            .contains(&summary.root_hash)
+    );
+
+    // Inbound decline on a lan_only transport propagates lan_only=true.
+    receiver
+        .receive_offer(sender.endpoint_id(), summary)
+        .unwrap();
+    receiver.decline_offer(offer_id, "no").await.unwrap();
+    let decline_wire = receiver.transport().sent_wires().pop().unwrap();
+    assert!(decline_wire.lan_only);
 }

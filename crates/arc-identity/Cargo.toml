@@ -22,7 +22,6 @@ pakery-cpace.workspace = true
 pakery-crypto.workspace = true
 postcard.workspace = true
 rand.workspace = true
-rand_core.workspace = true
 serde.workspace = true
 subtle.workspace = true
 thiserror.workspace = true

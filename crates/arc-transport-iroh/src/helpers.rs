@@ -1,14 +1,21 @@
 //! Endpoint construction helpers: custom relays, QUIC transport config and mDNS lookup.
 
+use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
-use iroh_blobs::util::connection_pool;
-
-use super::{
-    Arc, Bbr3Config, CongestionControllerKind, CubicConfig, Endpoint, FromStr, IrohConfig,
-    MdnsAddressLookup, MdnsMode, MdnsState, NetworkMode, QuicTransportConfig, RelayMap, RelayMode,
-    RelayUrl, TransportError, VarInt, info, warn,
+use iroh::{
+    Endpoint, RelayMap, RelayMode, RelayUrl,
+    endpoint::{QuicTransportConfig, VarInt},
 };
+use iroh_blobs::util::connection_pool;
+use iroh_mdns_address_lookup::MdnsAddressLookup;
+use noq_proto::congestion::{Bbr3Config, CubicConfig};
+use tracing::{info, warn};
+
+use crate::config::{CongestionControllerKind, IrohConfig, MdnsMode, NetworkMode};
+use crate::doctor::MdnsState;
+use crate::error::TransportError;
 
 /// Connection settings for downloads.
 ///
@@ -20,9 +27,9 @@ pub(crate) fn download_pool_options(connect_timeout: Duration) -> connection_poo
     options
 }
 
-/// Relay list for the endpoint: the custom relays first, with the access token when one is
-/// set, then (optionally) the public n0 relays without it. The endpoint picks its home relay
-/// by measured latency, so the order does not force a choice; it only decides what exists.
+/// Relay list for the endpoint: when `public_fallback` is enabled, seeds the map with the
+/// public n0 relays FIRST so that inserting custom relays afterwards preserves any custom
+/// `auth_token` or URL overrides without being overwritten by default entries.
 pub(crate) fn apply_custom_relays(
     builder: iroh::endpoint::Builder,
     relay_urls: &[String],
@@ -32,7 +39,11 @@ pub(crate) fn apply_custom_relays(
     if relay_urls.is_empty() {
         return Ok(builder);
     }
-    let map = RelayMap::empty();
+    let map = if public_fallback {
+        iroh::defaults::prod::default_relay_map()
+    } else {
+        RelayMap::empty()
+    };
     for raw in relay_urls {
         let url = RelayUrl::from_str(raw.trim()).map_err(|e| {
             TransportError::Endpoint(format!("invalid custom relay URL `{raw}`: {e}"))
@@ -42,9 +53,6 @@ pub(crate) fn apply_custom_relays(
             config = config.with_auth_token(token);
         }
         map.insert(url, Arc::new(config));
-    }
-    if public_fallback {
-        map.extend(&iroh::defaults::prod::default_relay_map());
     }
     Ok(builder.relay_mode(RelayMode::Custom(map)))
 }

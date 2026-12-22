@@ -2,11 +2,11 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
-      "entry": ["scripts/*.{ts,mjs}"],
-      "project": ["scripts/**/*.{ts,mjs}"]
+      "entry": ["scripts/*.{ts,mjs}", ".github/scripts/*.mjs", "infra/relay/measure-relay.mjs"],
+      "project": ["scripts/**/*.{ts,mjs}", ".github/scripts/**/*.mjs"]
     },
     "packages/arc-share": {
-      "entry": ["src/cli.ts", "tests/**/*.test.{ts,tsx}"],
+      "entry": ["src/cli.ts", "src/ipc-types.ts", "tests/**/*.test.{ts,tsx}"],
       "project": ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}"]
     },
     "packages/arc-games": {

@@ -1,3 +1,5 @@
+import { sanitizeTerminalText } from "./escape.js";
+import { isObjectRecord } from "./ipc-endpoint.js";
 import type { OfferChangedEvent, TransferDoneEvent } from "./ipc-types.js";
 import { EXIT_CODES, type ExitCode, type IpcConnectionLike } from "./runtime.js";
 
@@ -35,15 +37,35 @@ export function watchSendEnd(client: IpcConnectionLike): {
     }
   };
   const stop = client.onNotification((notification) => {
+    if (!isObjectRecord(notification.params)) {
+      return;
+    }
     if (notification.method === "offer.changed") {
-      const offer = notification.params as unknown as OfferChangedEvent;
-      const end = OFFER_ENDS[offer.state];
-      if (end) {
-        record(offer.offerId, end);
+      const offer = notification.params as unknown as Partial<OfferChangedEvent>;
+      if (
+        typeof offer.offerId === "string" &&
+        typeof offer.state === "string" &&
+        Object.hasOwn(OFFER_ENDS, offer.state)
+      ) {
+        const end = OFFER_ENDS[offer.state];
+        if (end) {
+          record(offer.offerId, end);
+        }
       }
     } else if (notification.method === "transfer.done") {
-      const done = notification.params as unknown as TransferDoneEvent;
-      record(done.transferId, done.ok ? DELIVERED : (OFFER_ENDS.failed as SendEnd));
+      const done = notification.params as unknown as Partial<TransferDoneEvent>;
+      if (typeof done.transferId !== "string") {
+        return;
+      }
+      if (done.ok) {
+        record(done.transferId, DELIVERED);
+      } else {
+        const summary =
+          typeof done.error === "string" && done.error.trim().length > 0
+            ? sanitizeTerminalText(done.error)
+            : (OFFER_ENDS.failed as SendEnd).summary;
+        record(done.transferId, { exitCode: EXIT_CODES.GENERIC, summary });
+      }
     }
   });
   return {

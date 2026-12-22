@@ -29,8 +29,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arc_core::fakes::{FakeClock, FakeDataPlane, FakeFs, FakeTransport, RecordingEventSink};
 use arc_core::{
-    ArcEngine, ArcStore, BoxFuture, CoreError, CoreEvent, DataPlane, EndpointId, FetchResult,
-    HistoryRecord, HistoryStatus, PreparedShare, ProgressFn, RateEstimator, RealFs,
+    ArcEngine, ArcStore, BoxFuture, CoreError, CoreEvent, DataPlane, EndpointId, EventSink,
+    FetchResult, HistoryRecord, HistoryStatus, OfferState, PreparedShare, ProgressFn,
+    RateEstimator, RealFs, UploadReport,
 };
 use arc_proto::{OfferSummary, Ticket};
 use arc_safety::ScannedFile;
@@ -667,10 +668,6 @@ async fn engine_pause_resume_cancel_edges() {
         plain.cancel_transfer("missing"),
         Err(CoreError::TransferNotFound { .. })
     ));
-    assert!(matches!(
-        plain.register_transfer_source("missing", PathBuf::from("/no/such/file")),
-        Err(CoreError::SourceDrift { .. })
-    ));
 
     let dir = TestDir::new("engine-edges");
     let store = Arc::new(ArcStore::open(dir.path().join("arc.redb")).unwrap());
@@ -704,8 +701,22 @@ async fn engine_pause_resume_cancel_edges() {
 
     let engine_restarted = make_engine(0x73).with_store(Arc::clone(&store));
     let resumed = engine_restarted.resume_transfer(persisted_id).unwrap();
-    assert_eq!(resumed.state, "transferring");
+    assert_eq!(resumed.state, "queued");
+    assert!(engine_restarted.transfer_snapshot(persisted_id).is_none());
+    assert!(
+        !engine_restarted
+            .persisted_resume_record(persisted_id)
+            .unwrap()
+            .unwrap()
+            .paused
+    );
     let _ = engine_restarted.cancel_transfer(persisted_id).unwrap();
+    assert!(
+        engine_restarted
+            .persisted_resume_record(persisted_id)
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         engine_restarted.pause_transfer(persisted_id),
         Err(CoreError::AlreadyCancelled { .. })
@@ -744,10 +755,9 @@ async fn verify_received_file_and_telemetry_error_edges() {
             arc_safety::SafetyError::PathNotFound { .. }
         ))
     ));
-    assert!(matches!(
-        engine.verify_received_file(dir.path()),
-        Err(CoreError::Safety(arc_safety::SafetyError::InvalidPath(_)))
-    ));
+    let missing_dir_outcome = engine.verify_received_file(dir.path()).unwrap();
+    assert!(!missing_dir_outcome.ok);
+    assert_eq!(missing_dir_outcome.expected_hash, "");
     #[cfg(unix)]
     {
         let target = dir.path().join("real.txt");
@@ -800,4 +810,423 @@ async fn interrupted_downloads_lists_only_running_ones_with_a_ticket() {
     assert_eq!(found[0].transfer_id, "running");
     assert_eq!(found[0].ticket, "arc1_running");
     assert_eq!(found[0].out_dir, dir.path());
+}
+
+#[tokio::test]
+async fn mid_transfer_offer_expiry_must_not_abort_accepted_download() {
+    let fake_dp = FakeDataPlane::new();
+    let root_hash = [0x44u8; 32];
+    fake_dp.register_share(
+        root_hash,
+        vec![ScannedFile {
+            rel_path: PathBuf::from("movie.mkv"),
+            abs_path: PathBuf::from("/src/movie.mkv"),
+            size: 2048,
+            is_dir: false,
+        }],
+    );
+    let controlled = ControlledDataPlane::new(fake_dp);
+    let receiver = Arc::new(ArcEngine::new(
+        FakeTransport::new([0x81; 32]),
+        controlled.clone(),
+        FakeClock::new(10_000),
+        FakeFs::new(100_000_000),
+        RecordingEventSink::new(),
+    ));
+
+    let offer_id = [0x88u8; 16];
+    let summary = OfferSummary {
+        offer_id,
+        root_hash,
+        file_count: 1,
+        total_bytes: 2048,
+        top_names: vec!["movie.mkv".to_owned()],
+        note: None,
+        expires_at_unix: 10_060,
+    };
+    receiver.receive_offer([0x80; 32], summary).unwrap();
+
+    let entered = controlled.entered().notified();
+    let r = Arc::clone(&receiver);
+    let handle = tokio::spawn(async move {
+        r.accept_offer(offer_id, None, Path::new("/downloads"))
+            .await
+    });
+    entered.await;
+
+    // Advance well past offer TTL while transfer is in flight and sweep expired offers.
+    receiver.clock().set(20_000);
+    assert!(
+        receiver.sweep_expired().is_empty(),
+        "in-flight accepted/transferring offer must not expire"
+    );
+
+    controlled.release().notify_waiters();
+    let outcome = handle.await.unwrap().unwrap();
+    assert_eq!(outcome.bytes_received, 2048);
+    assert_eq!(receiver.offer_state(&offer_id), Some(OfferState::Complete));
+}
+
+#[tokio::test]
+async fn concurrent_accept_offer_race_attaches_atomically() {
+    let fake_dp = FakeDataPlane::new();
+    let root_hash = [0x55u8; 32];
+    fake_dp.register_share(
+        root_hash,
+        vec![ScannedFile {
+            rel_path: PathBuf::from("data.bin"),
+            abs_path: PathBuf::from("/src/data.bin"),
+            size: 1024,
+            is_dir: false,
+        }],
+    );
+    let controlled = ControlledDataPlane::new(fake_dp);
+    let receiver = Arc::new(ArcEngine::new(
+        FakeTransport::new([0x91; 32]),
+        controlled.clone(),
+        FakeClock::new(10_000),
+        FakeFs::new(100_000_000),
+        RecordingEventSink::new(),
+    ));
+
+    let offer_id = [0x99u8; 16];
+    receiver
+        .receive_offer(
+            [0x90; 32],
+            OfferSummary {
+                offer_id,
+                root_hash,
+                file_count: 1,
+                total_bytes: 1024,
+                top_names: vec!["data.bin".to_owned()],
+                note: None,
+                expires_at_unix: 99_999,
+            },
+        )
+        .unwrap();
+
+    let barrier = Arc::new(Barrier::new(2));
+    let entered = controlled.entered().notified();
+
+    let r1 = Arc::clone(&receiver);
+    let b1 = Arc::clone(&barrier);
+    let h1 = tokio::spawn(async move {
+        b1.wait().await;
+        r1.accept_offer(offer_id, None, Path::new("/out")).await
+    });
+
+    let r2 = Arc::clone(&receiver);
+    let b2 = Arc::clone(&barrier);
+    let h2 = tokio::spawn(async move {
+        b2.wait().await;
+        r2.accept_offer(offer_id, None, Path::new("/out")).await
+    });
+
+    entered.await;
+    tokio::task::yield_now().await;
+    controlled.release().notify_waiters();
+
+    let o1 = h1.await.unwrap().unwrap();
+    let o2 = h2.await.unwrap().unwrap();
+    assert_eq!(o1, o2);
+    assert_eq!(controlled.fetch_count(), 1);
+}
+
+#[tokio::test]
+async fn pause_during_verifying_is_rejected() {
+    use std::sync::{Mutex, OnceLock, Weak};
+
+    type TestEngine =
+        ArcEngine<FakeTransport, FakeDataPlane, FakeClock, FakeFs, VerifyingPauseSink>;
+
+    #[derive(Debug, Default, Clone)]
+    struct VerifyingPauseSink {
+        engine: Arc<OnceLock<Weak<TestEngine>>>,
+        pause_result: Arc<Mutex<Option<Result<String, String>>>>,
+    }
+
+    impl EventSink for VerifyingPauseSink {
+        fn emit(&self, event: CoreEvent) {
+            if let CoreEvent::TransferProgress {
+                transfer_id,
+                state: "verifying",
+                ..
+            } = event
+                && let Some(eng) = self.engine.get().and_then(Weak::upgrade)
+            {
+                let res = eng
+                    .pause_transfer(&transfer_id)
+                    .map(|s| s.state)
+                    .map_err(|e| e.to_string());
+                *self.pause_result.lock().unwrap() = Some(res);
+            }
+        }
+    }
+
+    let sender = make_engine(0xC1);
+    sender.fs().insert_file("/src/v.bin", vec![3u8; 512]);
+    let ticket = sender
+        .send(&[PathBuf::from("/src/v.bin")], None, None, false)
+        .await
+        .unwrap()
+        .ticket
+        .unwrap();
+
+    let sink = VerifyingPauseSink::default();
+    let receiver = Arc::new(ArcEngine::new(
+        FakeTransport::new([0xC2; 32]),
+        sender.data_plane().clone(),
+        FakeClock::new(10_010),
+        FakeFs::new(100_000_000),
+        sink.clone(),
+    ));
+    sink.engine.set(Arc::downgrade(&receiver)).unwrap();
+
+    let outcome = receiver
+        .get_by_ticket(&ticket, Path::new("/out"))
+        .await
+        .unwrap();
+    assert_eq!(outcome.bytes_received, 512);
+
+    let pause_res = sink
+        .pause_result
+        .lock()
+        .unwrap()
+        .take()
+        .expect("verifying progress event must have fired");
+    assert!(
+        pause_res.is_err(),
+        "pause_transfer during Verifying must be rejected, got {pause_res:?}"
+    );
+    assert!(pause_res.unwrap_err().contains("verifying"));
+}
+
+#[tokio::test]
+async fn report_upload_tracks_tickets_and_peer_offers() {
+    // 1. Multi-file ticket upload: root_only finishes without completing; full upload completes & re-queues.
+    let sender = make_engine(0xD1);
+    sender.fs().insert_file("/bundle/a.bin", vec![1u8; 100]);
+    sender.fs().insert_file("/bundle/b.bin", vec![2u8; 200]);
+    let ticket_send = sender
+        .send(&[PathBuf::from("/bundle")], None, None, false)
+        .await
+        .unwrap();
+    let ticket = Ticket::decode(ticket_send.ticket.as_deref().unwrap(), 10_000).unwrap();
+
+    // Root-only fetch of a 2-file share emits progress, not TransferComplete.
+    let matched = sender.report_upload(&UploadReport {
+        peer: None,
+        root_hash: ticket.root_hash,
+        bytes: 50,
+        finished: true,
+        root_only: true,
+    });
+    assert_eq!(matched.as_deref(), Some(ticket_send.transfer_id.as_str()));
+    assert!(
+        !sender
+            .events()
+            .events()
+            .iter()
+            .any(|ev| matches!(ev, CoreEvent::TransferComplete { .. }))
+    );
+
+    // Full upload finishes ticket transfer and resets state to "queued" for future peers.
+    let matched2 = sender.report_upload(&UploadReport {
+        peer: None,
+        root_hash: ticket.root_hash,
+        bytes: 300,
+        finished: true,
+        root_only: false,
+    });
+    assert_eq!(matched2.as_deref(), Some(ticket_send.transfer_id.as_str()));
+    assert_eq!(
+        sender
+            .transfer_snapshot(&ticket_send.transfer_id)
+            .unwrap()
+            .state,
+        "queued"
+    );
+    assert!(sender.events().events().iter().any(|ev| matches!(
+        ev,
+        CoreEvent::TransferComplete {
+            files_received: 2,
+            bytes_received: 300,
+            ..
+        }
+    )));
+
+    // 2. Peer offer upload matches the outbound offer and emits "sending" progress.
+    let peer = [0xD2; 32];
+    let offer_send = sender
+        .send(&[PathBuf::from("/bundle")], Some(peer), None, false)
+        .await
+        .unwrap();
+    let offer_match = sender.report_upload(&UploadReport {
+        peer: Some(peer),
+        root_hash: ticket.root_hash,
+        bytes: 150,
+        finished: false,
+        root_only: false,
+    });
+    assert_eq!(
+        offer_match.as_deref(),
+        Some(offer_send.transfer_id.as_str())
+    );
+    assert!(sender.events().events().iter().any(|ev| matches!(
+        ev,
+        CoreEvent::TransferProgress {
+            transfer_id,
+            state: "sending",
+            bytes_transferred: 150,
+            total_bytes: 300,
+        } if transfer_id == &offer_send.transfer_id
+    )));
+}
+
+#[tokio::test]
+async fn verify_folder_persisted_resume_control_and_offer_wire_edges() {
+    let dir = TestDir::new("folder-verify-ctrl");
+    let store = Arc::new(ArcStore::open(dir.path.join("arc.redb")).unwrap());
+    let folder = dir.path.join("bundle");
+    fs::create_dir_all(folder.join("sub")).unwrap();
+    let f1 = folder.join("a.txt");
+    let f2 = folder.join("sub/b.txt");
+    fs::write(&f1, b"alpha").unwrap();
+    fs::write(&f2, b"bravo").unwrap();
+    let h1 = *blake3::hash(b"alpha").as_bytes();
+    let h2 = *blake3::hash(b"bravo").as_bytes();
+
+    store
+        .append_history(
+            &HistoryRecord {
+                transfer_id: "folder-tx".to_owned(),
+                peer_id: "peer-1".to_owned(),
+                file_name: "bundle".to_owned(),
+                dest_path: folder.clone(),
+                total_bytes: 10,
+                root_hash: h1,
+                status: HistoryStatus::Completed,
+                completed_at_unix: 1_700_000_050,
+                error_reason: None,
+                files: vec![
+                    arc_storage::HistoryFile {
+                        path: f1.clone(),
+                        size: 5,
+                        blake3: h1,
+                    },
+                    arc_storage::HistoryFile {
+                        path: f2.clone(),
+                        size: 5,
+                        blake3: h2,
+                    },
+                ],
+            },
+            1_700_000_050,
+        )
+        .unwrap();
+
+    // Seed a paused persisted-only resume record (post-restart state).
+    store
+        .upsert_resume(&arc_storage::ResumeRecord {
+            transfer_id: "persisted-paused".to_owned(),
+            root_hash: h1,
+            peer_id: "peer-1".to_owned(),
+            file_name: "a.txt".to_owned(),
+            total_bytes: 5,
+            chunk_size: 0,
+            chunk_count: 0,
+            bitfield_bytes: Vec::new(),
+            temp_path: dir.path.join(".arc-tmp/partial"),
+            dest_path: f1.clone(),
+            paused: true,
+            created_at_unix: 1_700_000_000,
+            updated_at_unix: 1_700_000_000,
+            ticket: Some("arc1_dummy".to_owned()),
+            out_dir: Some(dir.path.clone()),
+        })
+        .unwrap();
+
+    let engine = ArcEngine::new(
+        FakeTransport::new([0xE1; 32]),
+        FakeDataPlane::default(),
+        FakeClock::new(1_700_000_100),
+        RealFs,
+        RecordingEventSink::default(),
+    )
+    .with_store(Arc::clone(&store));
+
+    // Intact folder verification succeeds.
+    let ok = engine.verify_received_file(&folder).unwrap();
+    assert!(ok.ok);
+
+    // Tampered child file fails folder verification cleanly.
+    fs::write(&f2, b"BRAVO").unwrap();
+    let bad = engine.verify_received_file(&folder).unwrap();
+    assert!(!bad.ok);
+
+    // Unknown directory returns Ok(VerifyOutcome { ok: false, .. }).
+    let empty_dir = dir.path.join("untracked");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let missing = engine.verify_received_file(&empty_dir).unwrap();
+    assert!(!missing.ok);
+
+    // Persisted-only post-restart resume & cancel.
+    assert!(
+        engine
+            .persisted_resume_record("persisted-paused")
+            .unwrap()
+            .is_some()
+    );
+    let resumed = engine.resume_transfer("persisted-paused").unwrap();
+    assert_eq!(resumed.state, "queued");
+    assert!(
+        !store
+            .get_resume("persisted-paused")
+            .unwrap()
+            .unwrap()
+            .paused
+    );
+    let cancelled = engine.cancel("persisted-paused").await.unwrap();
+    assert_eq!(cancelled.state, "cancelled");
+    assert!(store.get_resume("persisted-paused").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn accept_offer_preflight_insufficient_space_rolls_back() {
+    let h1 = *blake3::hash(b"alpha").as_bytes();
+    // Preflight InsufficientSpace on accept_offer must roll back Accepted -> Failed.
+    let fs_low = FakeFs::default();
+    fs_low.set_available_space(10);
+    let low_engine = ArcEngine::new(
+        FakeTransport::new([0xE2; 32]),
+        FakeDataPlane::default(),
+        FakeClock::new(1_700_000_100),
+        fs_low,
+        RecordingEventSink::default(),
+    );
+    let offer_id = [0x99; 16];
+    let peer = [0xE3; 32];
+    low_engine
+        .receive_offer(
+            peer,
+            OfferSummary {
+                offer_id,
+                root_hash: h1,
+                file_count: 1,
+                total_bytes: 5000,
+                top_names: vec!["big.bin".to_owned()],
+                note: None,
+                expires_at_unix: 1_700_000_500,
+            },
+        )
+        .unwrap();
+    let err = low_engine
+        .accept_offer(offer_id, None, Path::new("/out"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CoreError::InsufficientSpace { .. }));
+    assert!(matches!(
+        low_engine.get_offer(&offer_id).unwrap().state,
+        OfferState::Failed { .. }
+    ));
 }

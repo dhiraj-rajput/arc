@@ -243,6 +243,10 @@ describe("I01, I03, I04, I05: IpcClient over node:net", () => {
 describe("starting the daemon while another one is still starting", () => {
   it("waits for the first daemon when the second loses the instance lock", async () => {
     const endpoint = nextTestEndpoint();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "arc-ipc-data-"));
+    cleanups.push(async () => {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
     const late = setTimeout(() => {
       void startMockServer(endpoint, () => {});
     }, 1_500);
@@ -250,6 +254,7 @@ describe("starting the daemon while another one is still starting", () => {
 
     const client = await IpcClient.connectOrSpawn({
       endpoint,
+      env: { ...process.env, ARC_DATA_DIR: dataDir },
       daemonBin: process.execPath,
       daemonArgs: ["-e", "console.error('daemon already running at x'); process.exit(1)"],
       spawnTimeoutMs: 10_000,

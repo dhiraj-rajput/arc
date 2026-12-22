@@ -103,6 +103,7 @@ impl DaemonIdentityManager {
                 unknown_limiter: UnknownRateLimiter::default(),
                 outbox,
                 responder: None,
+                responder_expires_at_unix: 0,
                 host_pairing: None,
                 host_auto_confirm: false,
                 pending_initiators: HashMap::new(),

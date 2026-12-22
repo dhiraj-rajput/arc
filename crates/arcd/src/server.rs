@@ -1,14 +1,45 @@
-//! The IPC accept loop and process lifetime.
+//! The IPC accept loop, graceful task draining, and process termination signals.
 
-use super::{BackgroundPumps, DaemonConfig, SHUTDOWN_DRAIN_TIMEOUT, start_daemon};
-use crate::rpc::{DaemonContext, handle_connection};
-use anyhow::Context;
-use arc_ipc::{InstanceLock, LocalIpcListener};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use arc_ipc::{InstanceLock, LocalIpcListener};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
+
+use super::{
+    BackgroundPumps, DaemonConfig, PUMP_DRAIN_TIMEOUT, SHUTDOWN_DRAIN_TIMEOUT, start_daemon,
+};
+use crate::rpc::{DaemonContext, handle_connection};
+
+/// Waits up to `timeout` for every handle in `handles` to finish, then aborts and awaits any
+/// remaining tasks so no orphaned futures outlive shutdown.
+async fn drain_or_abort(handles: Vec<JoinHandle<()>>, timeout: Duration) {
+    let deadline = tokio::time::Instant::now().checked_add(timeout);
+    let mut iter = handles.into_iter();
+    let mut to_abort = Vec::new();
+
+    for mut handle in &mut iter {
+        let remaining = deadline.map_or(timeout, |d| {
+            d.saturating_duration_since(tokio::time::Instant::now())
+        });
+        if remaining.is_zero() || tokio::time::timeout(remaining, &mut handle).await.is_err() {
+            handle.abort();
+            to_abort.push(handle);
+            break;
+        }
+    }
+    for handle in iter {
+        handle.abort();
+        to_abort.push(handle);
+    }
+    for handle in to_abort {
+        let _ = handle.await;
+    }
+}
 
 pub(super) async fn run_accept_loop(
     instance_lock: InstanceLock,
@@ -24,6 +55,7 @@ pub(super) async fn run_accept_loop(
     loop {
         let notified = loop_shutdown.notified();
         tokio::pin!(notified);
+        notified.as_mut().enable();
         if loop_ctx.is_shutting_down() {
             break;
         }
@@ -50,23 +82,17 @@ pub(super) async fn run_accept_loop(
         }
     }
 
-    // Wait briefly for in-flight IPC connection handlers to finish writing final replies.
-    let _ = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, async {
-        for handle in conn_tasks {
-            let _ = handle.await;
-        }
-    })
-    .await;
+    // Drain in-flight IPC connection handlers, aborting any that exceed the drain timeout.
+    drain_or_abort(conn_tasks, SHUTDOWN_DRAIN_TIMEOUT).await;
 
-    loop_shutdown.notify_waiters();
-    pumps.wire.abort();
-    pumps.route.abort();
-    pumps.outbox.abort();
-    pumps.upload.abort();
-    let _ = pumps.wire.await;
-    let _ = pumps.route.await;
-    let _ = pumps.outbox.await;
-    let _ = pumps.upload.await;
+    // Ensure shutdown flag is raised and wake all pumps and background transfer tasks.
+    loop_ctx.request_shutdown();
+
+    let bg_tasks = loop_ctx.take_background_tasks();
+    drain_or_abort(bg_tasks, PUMP_DRAIN_TIMEOUT).await;
+
+    let pump_handles = vec![pumps.wire, pumps.route, pumps.outbox, pumps.upload];
+    drain_or_abort(pump_handles, PUMP_DRAIN_TIMEOUT).await;
 
     if let Err(err) = loop_ctx.transport.shutdown().await {
         warn!(error = %err, "IrohTransport shutdown error");
@@ -88,7 +114,8 @@ pub(super) async fn run_accept_loop(
     Ok(())
 }
 
-/// Runs `arcd` until `SIGINT`, `SIGTERM`, or an IPC `shutdown` request triggers graceful teardown.
+/// Runs `arcd` until `SIGINT`, `SIGTERM`, Windows console close/shutdown, or an IPC `shutdown`
+/// request triggers graceful teardown.
 pub async fn run_daemon(config: DaemonConfig) -> anyhow::Result<()> {
     let started = start_daemon(config).await?;
     let sig_notify = Arc::clone(&started.shutdown_notify);
@@ -110,8 +137,7 @@ async fn wait_for_termination_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let sigterm = signal(SignalKind::terminate());
-        match sigterm {
+        match signal(SignalKind::terminate()) {
             Ok(mut term_stream) => {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => {}
@@ -123,8 +149,54 @@ async fn wait_for_termination_signal() {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        wait_for_windows_signal().await;
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(windows)]
+async fn wait_for_windows_signal() {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+
+    let mut sig_c = ctrl_c().ok();
+    let mut sig_break = ctrl_break().ok();
+    let mut sig_close = ctrl_close().ok();
+    let mut sig_shutdown = ctrl_shutdown().ok();
+
+    if sig_c.is_none() && sig_break.is_none() && sig_close.is_none() && sig_shutdown.is_none() {
+        let _ = tokio::signal::ctrl_c().await;
+        return;
+    }
+
+    tokio::select! {
+        () = async {
+            match sig_c.as_mut() {
+                Some(s) => { let _ = s.recv().await; }
+                None => std::future::pending().await,
+            }
+        } => {}
+        () = async {
+            match sig_break.as_mut() {
+                Some(s) => { let _ = s.recv().await; }
+                None => std::future::pending().await,
+            }
+        } => {}
+        () = async {
+            match sig_close.as_mut() {
+                Some(s) => { let _ = s.recv().await; }
+                None => std::future::pending().await,
+            }
+        } => {}
+        () = async {
+            match sig_shutdown.as_mut() {
+                Some(s) => { let _ = s.recv().await; }
+                None => std::future::pending().await,
+            }
+        } => {}
     }
 }

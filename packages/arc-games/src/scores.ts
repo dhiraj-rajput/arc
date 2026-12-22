@@ -97,7 +97,11 @@ export function saveHighScores(file: string, scores: HighScores): string | undef
     fs.renameSync(temporary, file);
     return undefined;
   } catch (error) {
-    fs.rmSync(temporary, { force: true });
+    try {
+      fs.rmSync(temporary, { force: true });
+    } catch {
+      // Ignore cleanup errors (e.g. ENOTDIR on Linux when parent is not a directory).
+    }
     return `cannot save high scores: ${reason(error)}`;
   }
 }

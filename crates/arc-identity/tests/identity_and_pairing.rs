@@ -518,3 +518,88 @@ fn abandoned_pairing_attempts_are_counted_and_free_the_code() -> TestResult {
     assert_eq!(responder.remaining_attempts(), MAX_PAIRING_ATTEMPTS - 3);
     Ok(())
 }
+
+#[test]
+fn pairing_uri_percent_encodes_and_session_timeout_enforced_in_confirm() -> TestResult {
+    let uri = render_pairing_uri("12+34", "peer?a=1", "Bob #1 & Co%");
+    assert!(uri.contains("name=Bob%20%231%20%26%20Co%25"));
+    assert!(uri.contains("code=12%2B34"));
+    assert!(uri.contains("peer=peer%3Fa%3D1"));
+
+    let now = 1_700_000_000;
+    let (_a_id, _a_dev, a_rec) = make_actor("Alice", "laptop", now)?;
+    let (_b_id, _b_dev, b_rec) = make_actor("Bob", "desktop", now)?;
+    let mut responder = PairingResponder::new(PairingCode::from_raw("482910", now), b_rec.clone())?;
+
+    // Same device retrying after a bad-code init succeeds immediately without waiting for timeout.
+    let bad = PairingInitiator::start("000000", &a_rec)?;
+    responder.accept_init(bad.session_id, &bad.cpace_msg, &bad.local_record_bytes, now)?;
+    let mut good = PairingInitiator::start("482910", &a_rec)?;
+    let step = responder.accept_init(
+        good.session_id,
+        &good.cpace_msg,
+        &good.local_record_bytes,
+        now + 1,
+    )?;
+    let ver = good.initiator.process_response(
+        &step.responder_cpace_msg,
+        &b_rec.to_bytes()?,
+        step.responder_confirm_mac,
+    )?;
+
+    // Confirming after PAIRING_SESSION_TIMEOUT_SECS fails with PairingExpired.
+    let expired = responder.finish_confirm(
+        good.session_id,
+        ver.initiator_confirm_mac,
+        true,
+        now + 1 + arc_identity::PAIRING_SESSION_TIMEOUT_SECS,
+    );
+    assert!(matches!(expired, Err(IdentityError::PairingExpired)));
+    Ok(())
+}
+
+#[test]
+fn trust_store_hardening_revoked_devices_conflict_and_rename_cap() -> TestResult {
+    let now = 1_700_000_000;
+    let (a_id, shared_dev, a_rec) = make_actor("Alice", "laptop", now)?;
+    let (b_id, _b_dev, _b_rec) = make_actor("Bob", "desktop", now)?;
+    let conflict_rec = b_id.sign_device(shared_dev.public_bytes(), "Bob", "spoof", now + 1);
+
+    let mut store = TrustStore::default();
+    store.merge_device_record(a_rec.clone(), now)?;
+
+    // Reject binding an already-bound device_pub to a different identity_pub.
+    assert!(matches!(
+        store.merge_device_record(conflict_rec, now + 1),
+        Err(IdentityError::ContactLookup(_))
+    ));
+
+    // Cap previous_display_names at 16.
+    for idx in 1..=25u64 {
+        let renamed = a_id.sign_device(
+            shared_dev.public_bytes(),
+            &format!("Alice-{idx}"),
+            "laptop",
+            now + idx,
+        );
+        store.merge_device_record(renamed, now + idx)?;
+    }
+    let contact = store.get(&a_id.public_bytes()).ok_or("missing Alice")?;
+    assert_eq!(contact.previous_display_names.len(), 16);
+
+    // from_parts filters revoked devices out of surviving contacts.
+    let mut rev = arc_identity::RevocationSet::default();
+    rev.revoke_device(shared_dev.public_bytes());
+    let rebuilt = TrustStore::from_parts(vec![contact.clone()], rev);
+    let rebuilt_alice = rebuilt.get(&a_id.public_bytes()).ok_or("missing rebuilt")?;
+    assert_eq!(rebuilt_alice.devices.len(), 0);
+
+    // identity.keyring marker refuses silent fallback even when prefer_keyring == false.
+    let dir = tempdir()?;
+    fs::write(dir.path().join("identity.keyring"), b"keyring\n")?;
+    assert!(matches!(
+        open_key_storage(dir.path(), Some("pw"), false, true),
+        Err(IdentityError::Keyring(_))
+    ));
+    Ok(())
+}

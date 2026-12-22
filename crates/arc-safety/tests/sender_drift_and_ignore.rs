@@ -364,3 +364,72 @@ fn b07_b10_scan_single_file_empty_dir_and_error_edges() {
         ));
     }
 }
+
+#[test]
+fn arcignore_escaped_wildcards_and_nested_negation() {
+    // Escaped \* and \? must match literal '*' and '?' only, not arbitrary characters.
+    let rules = ArcIgnore::parse("\\*.log\ndraft\\?.md\n");
+    assert!(rules.is_ignored(Path::new("*.log"), false));
+    assert!(!rules.is_ignored(Path::new("app.log"), false));
+    assert!(rules.is_ignored(Path::new("draft?.md"), false));
+    assert!(!rules.is_ignored(Path::new("draft1.md"), false));
+
+    // Nested .arcignore in child directory can negate parent ignore rules.
+    let dir = TempDir::new().unwrap();
+    let sub = dir.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::write(dir.path().join(".arcignore"), "*.log\n").unwrap();
+    fs::write(sub.join(".arcignore"), "!keep.log\n").unwrap();
+    fs::write(dir.path().join("top.log"), b"top").unwrap();
+    fs::write(sub.join("keep.log"), b"keep").unwrap();
+    fs::write(sub.join("drop.log"), b"drop").unwrap();
+
+    // Also verify non-UTF-8 bytes in a nested .arcignore do not abort scanning.
+    let bin_dir = dir.path().join("latin1");
+    fs::create_dir(&bin_dir).unwrap();
+    fs::write(bin_dir.join(".arcignore"), b"# \xFF\xFE bad utf8\n*.tmp\n").unwrap();
+    fs::write(bin_dir.join("ok.txt"), b"ok").unwrap();
+    fs::write(bin_dir.join("skip.tmp"), b"skip").unwrap();
+
+    let report = scan_sender_path_with_opts(dir.path(), &ScanOptions::default()).unwrap();
+    let kept: Vec<PathBuf> = report.files.into_iter().map(|f| f.rel_path).collect();
+    assert!(kept.contains(&PathBuf::from("sub/keep.log")));
+    assert!(!kept.contains(&PathBuf::from("sub/drop.log")));
+    assert!(!kept.contains(&PathBuf::from("top.log")));
+    assert!(kept.contains(&PathBuf::from("latin1/ok.txt")));
+    assert!(!kept.contains(&PathBuf::from("latin1/skip.tmp")));
+}
+
+#[cfg(unix)]
+#[test]
+fn dag_symlinks_to_shared_dir_are_not_misclassified_as_loops() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("dag");
+    let shared = root.join("shared");
+    let branch_a = root.join("a");
+    let branch_b = root.join("b");
+    fs::create_dir_all(&shared).unwrap();
+    fs::create_dir_all(&branch_a).unwrap();
+    fs::create_dir_all(&branch_b).unwrap();
+    fs::write(shared.join("item.txt"), b"hello").unwrap();
+
+    symlink(&shared, branch_a.join("link")).unwrap();
+    symlink(&shared, branch_b.join("link")).unwrap();
+
+    let opts = ScanOptions {
+        follow_symlinks: true,
+        ..ScanOptions::default()
+    };
+    let report = scan_sender_path_with_opts(&root, &opts).unwrap();
+    let kept: Vec<PathBuf> = report.files.into_iter().map(|f| f.rel_path).collect();
+    assert!(kept.contains(&PathBuf::from("shared/item.txt")));
+    assert!(kept.contains(&PathBuf::from("a/link/item.txt")));
+    assert!(kept.contains(&PathBuf::from("b/link/item.txt")));
+    assert!(
+        !report.skipped.iter().any(|s| s.reason.contains("loop")),
+        "DAG symlinks must not be rejected as loops: {:?}",
+        report.skipped
+    );
+}

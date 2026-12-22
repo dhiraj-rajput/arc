@@ -8,12 +8,15 @@ export function watchSignals(options: {
   jsonFlag: boolean;
   stdout: { write: (chunk: string) => unknown };
   stderr: { write: (chunk: string) => unknown };
-  interrupt: () => void;
+  /** Return `true` when the command caught the signal and will exit cleanly on its own. */
+  interrupt: (signal: "SIGINT" | "SIGTERM" | "SIGBREAK") => boolean;
 }): () => void {
   const { io, command, jsonFlag, stdout, stderr } = options;
 
   const handleSignal = (signal: "SIGINT" | "SIGTERM" | "SIGBREAK") => {
-    options.interrupt();
+    if (options.interrupt(signal)) {
+      return;
+    }
     const exitCode: ExitCode = signal === "SIGTERM" ? EXIT_CODES.CANCELLED : EXIT_CODES.SIGINT;
     if (jsonFlag) {
       writeNdjson(stdout, {

@@ -38,4 +38,14 @@ impl DaemonIdentityManager {
             .outbox
             .record_retry_failure(offer_id, now_unix, Some(store));
     }
+
+    /// Purges expired outbox entries whose `expires_at_unix <= now_unix`.
+    #[must_use]
+    pub fn sweep_expired_outbox(&self, store: &ArcStore, now_unix: u64) -> Vec<OfferId> {
+        let mut guard = self.lock();
+        guard
+            .outbox
+            .sweep_expired(now_unix, Some(store))
+            .unwrap_or_default()
+    }
 }

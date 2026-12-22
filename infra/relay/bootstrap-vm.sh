@@ -6,21 +6,26 @@
 #
 # Installs Docker from the distribution, writes relay.toml (see gen-relay-config.sh for the
 # options it accepts) and starts the relay with the same hardening as docker-compose.yml.
-# Prints the access token once. Not run against a real VM by the Arc authors yet: see README.
+# Prints the access token once unless --token or --open is passed.
 set -euo pipefail
 
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 here="$(cd "$(dirname "$0")" && pwd)"
 state=/opt/arc-relay
 image="n0computer/iroh-relay:v1.6.0"
-hostname="" args=()
+hostname="" has_access_arg=0 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --hostname) hostname="${2:?}"; args+=("$1" "$2"); shift 2 ;;
+    --token) has_access_arg=1; args+=("$1" "${2:?}"); shift 2 ;;
+    --generate-token|--open) has_access_arg=1; args+=("$1"); shift ;;
     *) args+=("$1"); shift ;;
   esac
 done
 [ -n "$hostname" ] || { echo "--hostname is required" >&2; exit 2; }
+if [ "$has_access_arg" = 0 ]; then
+  args+=(--generate-token)
+fi
 
 if ! command -v docker >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
@@ -28,12 +33,11 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 systemctl enable --now docker
 
-mkdir -p "$state/certs"
-mkdir -p "$state"
+install -d -m 0700 "$state" "$state/certs"
 if [ -f "$state/relay.toml" ]; then
   echo "keeping existing $state/relay.toml (delete it to generate a new one and a new token)"
 else
-  "$here/gen-relay-config.sh" "${args[@]}" --generate-token --out "$state/relay.toml"
+  "$here/gen-relay-config.sh" "${args[@]}" --out "$state/relay.toml"
 fi
 
 # Let's Encrypt must reach port 80 on this machine's public address.

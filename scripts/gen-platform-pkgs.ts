@@ -108,7 +108,7 @@ async function run(): Promise<void> {
   const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8")) as {
     version?: unknown;
     license?: unknown;
-    repository?: Repository;
+    repository?: Repository | string;
   };
   if (typeof rootPkg.version !== "string" || rootPkg.version.length === 0) {
     throw new Error(`Invalid or missing version in ${rootPkgPath}`);
@@ -116,8 +116,12 @@ async function run(): Promise<void> {
   const license = typeof rootPkg.license === "string" ? rootPkg.license : "MIT OR Apache-2.0";
   // npm provenance rejects a package whose repository does not match the publishing repository.
   const slug = process.env.GITHUB_REPOSITORY;
+  const normalizedRepo =
+    typeof rootPkg.repository === "string"
+      ? { type: "git", url: rootPkg.repository }
+      : rootPkg.repository;
   const repository =
-    rootPkg.repository ??
+    normalizedRepo ??
     (slug ? { type: "git", url: `git+https://github.com/${slug}.git` } : undefined);
 
   const specs = values.only

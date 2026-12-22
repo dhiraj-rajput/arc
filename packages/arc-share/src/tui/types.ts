@@ -1,3 +1,4 @@
+import type { GameName } from "../games.js";
 import type { IpcConnectionLike } from "../runtime.js";
 import type { DaemonSnapshot } from "./daemon-state.js";
 
@@ -5,15 +6,15 @@ import type { DaemonSnapshot } from "./daemon-state.js";
 export interface ScreenProps {
   snapshot: DaemonSnapshot;
   conn: IpcConnectionLike;
-  /** Only the visible screen reacts to keys. */
-  active: boolean;
   /** Shows a one-line result at the bottom. */
   say: (message: string) => void;
   refresh: () => void;
-  /** While a screen is reading text, the app stops treating keys as shortcuts. */
+  /** While a screen is reading text or showing a modal, the app stops treating keys as shortcuts. */
   setCapture: (on: boolean) => void;
-  /** Paths from `arc <path>`; the Share screen starts from them. */
+  /** Paths from `arc <path>`; the Share screen starts from them once. */
   sharePaths: string[];
-  /** Leaves the interface for a game while files move, then comes back. */
-  playGame: () => void;
+  /** Marks CLI-provided share paths as consumed so switching tabs does not re-stage them. */
+  consumeSharePaths: () => void;
+  /** Leaves the interface for a Waiting Room game, then comes back. */
+  playGame: (game?: GameName) => void;
 }

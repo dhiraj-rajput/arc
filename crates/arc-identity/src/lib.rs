@@ -16,7 +16,7 @@ pub use keys::{
 pub use pairing::{
     CpaceRistrettoProvider, InitiatorStart, InitiatorVerification, MAX_PAIRING_ATTEMPTS,
     PAIRING_SESSION_TIMEOUT_SECS, PAIRING_TTL_SECS, PairingCode, PairingInitiator,
-    PairingResponder, PakeProvider, ResponderStepResult, derive_sas_words, render_pairing_uri,
+    PairingResponder, ResponderStepResult, derive_sas_words, render_pairing_uri,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use storage::MemoryKeyStore;

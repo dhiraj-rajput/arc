@@ -149,10 +149,20 @@ export function resolveDaemonBinary(
   env: NodeJS.ProcessEnv = process.env,
   platformInfo?: Partial<PlatformInfo>,
 ): string {
-  const existsSync = platformInfo?.existsSync ?? fs.existsSync;
+  const existsSync = platformInfo?.existsSync;
+  const isRegularFile = (filePath: string): boolean => {
+    if (existsSync) {
+      return existsSync(filePath);
+    }
+    try {
+      return fs.statSync(filePath).isFile();
+    } catch {
+      return false;
+    }
+  };
   const override = env.ARC_DAEMON_BIN?.trim();
   if (override && override.length > 0) {
-    if (!existsSync(override)) {
+    if (!isRegularFile(override)) {
       throw new Error(`ARC_DAEMON_BIN points to a missing binary: "${override}".`);
     }
     return override;
@@ -180,7 +190,7 @@ export function resolveDaemonBinary(
   }
 
   const binPath = path.join(path.dirname(pkgJsonPath), spec.binaryRelPath);
-  if (!existsSync(binPath)) {
+  if (!isRegularFile(binPath)) {
     throw new Error(
       `Arc platform binary missing at "${binPath}" inside "${spec.packageName}". ` +
         `If installed with "--omit=optional" or corrupted, reinstall "arc-share" without "--omit=optional" or set ARC_DAEMON_BIN=/path/to/arcd.`,

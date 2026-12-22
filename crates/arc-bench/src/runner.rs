@@ -1,402 +1,83 @@
-//! Running one transfer over a loopback transport pair.
+//! Benchmark orchestration with guaranteed router and store teardown on mid-run errors.
+
+use std::{fs, path::Path, time::Instant};
+
+use anyhow::{Context, Result, anyhow};
+use iroh::EndpointId;
+use iroh_blobs::{api::downloader::Downloader, store::fs::FsStore};
+use tempfile::TempDir;
 
 use super::{
-    BenchmarkReport, Config, CongestionKind, KIB, MIB, RunMetrics, RunTimings, SEND_WND_64_MIB,
-    STREAM_RWND_32_MIB, WorkloadFileSpec, WorkloadKind, build_report, build_workload_specs,
-    generate_workload_files, total_spec_bytes,
+    BenchmarkReport, Config, MIB, RunMetrics, RunTimings, WorkloadFileSpec, WorkloadKind,
+    build_report, build_workload_specs,
+    export::{export_collection, export_large, verify_blake3_files},
+    generate_workload_files,
+    stage::{stage_collection, stage_large},
+    total_spec_bytes,
+    transport::{bind_loopback_pair, download_payload, read_vm_hwm_kib},
 };
-use anyhow::{Context, Result, anyhow, bail};
-use arc_safety::sanitize_rel_path;
-use iroh::{
-    Endpoint, EndpointId,
-    address_lookup::memory::MemoryLookup,
-    endpoint::{QuicTransportConfig, VarInt, presets},
-    protocol::Router,
-};
-use iroh_blobs::{
-    BlobFormat, BlobsProtocol, Hash, HashAndFormat,
-    api::{
-        Store,
-        blobs::{AddPathOptions, ExportOptions},
-        downloader::{Downloader, Shuffled},
-        proto::{ExportMode, ImportMode},
-    },
-    format::collection::Collection,
-    store::fs::FsStore,
-};
-use noq_proto::congestion::{Bbr3Config, CubicConfig};
-use std::{
-    collections::BTreeSet,
-    fs::{self},
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Instant,
-};
-use tempfile::TempDir;
-use tokio::task::JoinSet;
 
-pub(super) const BOUNDED_CONCURRENCY: usize = 32;
-
-pub(super) const MMAP_THRESHOLD_BYTES: u64 = 64 * KIB;
-
-pub(super) const FSYNC_THRESHOLD_BYTES: u64 = 64 * KIB;
-
-pub(super) fn build_transport_config(
-    cc: CongestionKind,
-    tuned_windows: bool,
-) -> QuicTransportConfig {
-    let mut builder = QuicTransportConfig::builder();
-    match cc {
-        CongestionKind::Cubic => {
-            builder = builder.congestion_controller_factory(Arc::new(CubicConfig::default()));
-        }
-        CongestionKind::Bbr => {
-            builder = builder.congestion_controller_factory(Arc::new(Bbr3Config::default()));
-        }
-    }
-    if tuned_windows {
-        builder = builder
-            .stream_receive_window(VarInt::from_u32(STREAM_RWND_32_MIB))
-            .send_window(SEND_WND_64_MIB);
-    }
-    builder.build()
-}
-
-/// Reads `VmHWM` (peak RSS in KiB) from `/proc/self/status` on Linux.
-pub(super) fn read_vm_hwm_kib() -> Option<u64> {
-    let status = fs::read_to_string("/proc/self/status").ok()?;
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("VmHWM:") {
-            let num_str = rest.split_whitespace().next()?;
-            return num_str.parse::<u64>().ok();
-        }
-    }
-    None
-}
-
-pub(super) async fn bind_loopback_pair(
-    cc: CongestionKind,
-    tuned_windows: bool,
-    sender_store: &FsStore,
-) -> Result<(Router, Endpoint)> {
-    let transport_cfg = build_transport_config(cc, tuned_windows);
-    let sender_ep = Endpoint::builder(presets::Minimal)
-        .clear_ip_transports()
-        .bind_addr("127.0.0.1:0")
-        .map_err(|err| anyhow!("sender bind_addr: {err:?}"))?
-        .transport_config(transport_cfg.clone())
-        .bind()
-        .await
-        .map_err(|err| anyhow!("bind sender endpoint: {err:?}"))?;
-
-    let blobs = BlobsProtocol::new(sender_store, None);
-    let router = Router::builder(sender_ep)
-        .accept(iroh_blobs::ALPN, blobs)
-        .spawn();
-
-    let lookup = MemoryLookup::new();
-    lookup.add_endpoint_info(router.endpoint().addr());
-    let recv_ep = Endpoint::builder(presets::Minimal)
-        .clear_ip_transports()
-        .bind_addr("127.0.0.1:0")
-        .map_err(|err| anyhow!("recv bind_addr: {err:?}"))?
-        .address_lookup(lookup)
-        .transport_config(transport_cfg)
-        .bind()
-        .await
-        .map_err(|err| anyhow!("bind recv endpoint: {err:?}"))?;
-
-    Ok((router, recv_ep))
-}
-
-pub(super) async fn verify_blake3_files(expected: Vec<(PathBuf, [u8; 32], u64)>) -> Result<()> {
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        for (path, expected_hash, expected_size) in expected {
-            let meta = fs::metadata(&path)
-                .with_context(|| format!("stat exported file {}", path.display()))?;
-            if meta.len() != expected_size {
-                bail!(
-                    "size mismatch for {}: expected {}, got {}",
-                    path.display(),
-                    expected_size,
-                    meta.len()
-                );
-            }
-            let actual_hash = if meta.len() >= MMAP_THRESHOLD_BYTES {
-                let mut hasher = blake3::Hasher::new();
-                hasher
-                    .update_mmap_rayon(&path)
-                    .with_context(|| format!("blake3 mmap {}", path.display()))?;
-                hasher.finalize()
-            } else {
-                let bytes = fs::read(&path)
-                    .with_context(|| format!("read exported file {}", path.display()))?;
-                blake3::hash(&bytes)
-            };
-            if actual_hash != expected_hash {
-                bail!("BLAKE3 verification mismatch for {}", path.display());
-            }
-        }
-        Ok(())
-    })
-    .await
-    .context("verify task join")?
-}
-
-pub(super) async fn stage_large(
-    sender_store: &FsStore,
-    src_dir: &Path,
-    spec: &WorkloadFileSpec,
-) -> Result<Hash> {
-    let safe_rel = sanitize_rel_path(&spec.rel_path)
-        .map_err(|err| anyhow!("invalid rel path '{}': {err}", spec.rel_path))?;
-    let abs_path = src_dir.join(safe_rel);
-    let tag_info = sender_store
-        .blobs()
-        .add_path_with_opts(AddPathOptions {
-            path: abs_path,
-            format: BlobFormat::Raw,
-            mode: ImportMode::TryReference,
-        })
-        .with_tag()
-        .await
-        .map_err(|err| anyhow!("sender add_path_with_opts: {err:?}"))?;
-    Ok(tag_info.hash)
-}
-
-pub(super) async fn stage_collection(
-    sender_store: &FsStore,
-    src_dir: &Path,
+#[allow(clippy::too_many_arguments)]
+async fn run_transfer_body(
+    run_index: usize,
+    cfg: &Config,
     specs: &[WorkloadFileSpec],
-) -> Result<Hash> {
-    let mut join_set = JoinSet::new();
-    let mut imported = Vec::with_capacity(specs.len());
-
-    for (idx, spec) in specs.iter().enumerate() {
-        while join_set.len() >= BOUNDED_CONCURRENCY {
-            let item = join_set
-                .join_next()
-                .await
-                .ok_or_else(|| anyhow!("import JoinSet unexpectedly empty"))?
-                .context("import task join")??;
-            imported.push(item);
-        }
-
-        let safe_rel = sanitize_rel_path(&spec.rel_path)
-            .map_err(|err| anyhow!("invalid rel path '{}': {err}", spec.rel_path))?;
-        let abs_path = src_dir.join(safe_rel);
-        let rel_name = spec.rel_path.clone();
-        let store = sender_store.clone();
-
-        join_set.spawn(async move {
-            let temp_tag = store
-                .blobs()
-                .add_path_with_opts(AddPathOptions {
-                    path: abs_path,
-                    format: BlobFormat::Raw,
-                    mode: ImportMode::TryReference,
-                })
-                .temp_tag()
-                .await
-                .map_err(|err| anyhow!("sender import '{rel_name}': {err:?}"))?;
-            Ok::<_, anyhow::Error>((idx, rel_name, temp_tag))
-        });
-    }
-
-    while let Some(res) = join_set.join_next().await {
-        imported.push(res.context("import task join")??);
-    }
-
-    imported.sort_by_key(|(idx, _, _)| *idx);
-
-    let mut collection = Collection::default();
-    let mut temp_tags = Vec::with_capacity(imported.len());
-    for (_, rel_name, tt) in imported {
-        collection.push(rel_name, tt.hash());
-        temp_tags.push(tt);
-    }
-
-    let store_ref: &Store = sender_store;
-    let col_tag = collection
-        .store(store_ref)
-        .await
-        .map_err(|err| anyhow!("store collection: {err:?}"))?;
-    sender_store
-        .tags()
-        .create(col_tag.hash_and_format())
-        .await
-        .map_err(|err| anyhow!("pin collection tag: {err:?}"))?;
-
-    let root_hash = col_tag.hash();
-    drop(col_tag);
-    drop(temp_tags);
-    Ok(root_hash)
-}
-
-pub(super) async fn download_payload(
+    total_bytes: u64,
+    src_dir: &Path,
+    dst_dir: &Path,
+    sender_store: &FsStore,
+    recv_store: &FsStore,
     downloader: &Downloader,
-    workload: WorkloadKind,
-    root_hash: Hash,
     sender_id: EndpointId,
-) -> Result<()> {
-    let request = match workload {
-        WorkloadKind::Large => HashAndFormat::raw(root_hash),
-        WorkloadKind::Small | WorkloadKind::Mixed => HashAndFormat::hash_seq(root_hash),
+) -> Result<RunTimings> {
+    let total_start = Instant::now();
+
+    let import_start = Instant::now();
+    let root_hash = match cfg.workload {
+        WorkloadKind::Large => {
+            let first = specs
+                .first()
+                .ok_or_else(|| anyhow!("large workload missing spec"))?;
+            stage_large(sender_store, src_dir, first).await?
+        }
+        WorkloadKind::Small | WorkloadKind::Mixed => {
+            stage_collection(sender_store, src_dir, specs).await?
+        }
     };
-    downloader
-        .download(request, Shuffled::new(vec![sender_id]))
-        .await
-        .map_err(|err| anyhow!("download failed: {err:?}"))
-}
+    let import_hash_secs = import_start.elapsed().as_secs_f64();
 
-pub(super) async fn export_large(
-    recv_store: &FsStore,
-    root_hash: Hash,
-    dst_dir: &Path,
-    spec: &WorkloadFileSpec,
-) -> Result<Vec<(PathBuf, [u8; 32], u64)>> {
-    let safe_rel = sanitize_rel_path(&spec.rel_path)
-        .map_err(|err| anyhow!("invalid rel path '{}': {err}", spec.rel_path))?;
-    let dst_path = dst_dir.join(safe_rel);
-    if let Some(parent) = dst_path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create export parent {}", parent.display()))?;
-    }
+    let transfer_start = Instant::now();
+    download_payload(downloader, cfg.workload, root_hash, sender_id).await?;
+    let transfer_secs = transfer_start.elapsed().as_secs_f64();
 
-    let exported_bytes = recv_store
-        .blobs()
-        .export_with_opts(ExportOptions {
-            hash: root_hash,
-            mode: ExportMode::Copy,
-            target: dst_path.clone(),
-        })
-        .finish()
-        .await
-        .map_err(|err| anyhow!("receiver export: {err:?}"))?;
-
-    if exported_bytes != spec.size_bytes {
-        bail!(
-            "exported byte count mismatch: expected {}, got {}",
-            spec.size_bytes,
-            exported_bytes
-        );
-    }
-
-    Ok(vec![(dst_path, *root_hash.as_bytes(), spec.size_bytes)])
-}
-
-pub(super) struct ExportedEntry {
-    pub(super) path: PathBuf,
-    pub(super) hash_bytes: [u8; 32],
-    pub(super) expected_size: u64,
-    pub(super) exported_bytes: u64,
-}
-
-pub(super) async fn export_collection(
-    recv_store: &FsStore,
-    root_hash: Hash,
-    dst_dir: &Path,
-    specs: &[WorkloadFileSpec],
-    expected_total_bytes: u64,
-) -> Result<Vec<(PathBuf, [u8; 32], u64)>> {
-    let store_ref: &Store = recv_store;
-    let collection = Collection::load(root_hash, store_ref)
-        .await
-        .map_err(|err| anyhow!("load collection: {err:?}"))?;
-
-    let entries: Vec<(String, Hash)> = collection.into_iter().collect();
-    if entries.len() != specs.len() {
-        bail!(
-            "collection entry count mismatch: expected {}, got {}",
-            specs.len(),
-            entries.len()
-        );
-    }
-
-    let mut targets = Vec::with_capacity(entries.len());
-    let mut parent_dirs = BTreeSet::new();
-    for ((raw_name, blob_hash), spec) in entries.into_iter().zip(specs.iter()) {
-        if raw_name != spec.rel_path {
-            bail!(
-                "collection entry name mismatch: expected '{}', got '{}'",
-                spec.rel_path,
-                raw_name
-            );
+    let export_start = Instant::now();
+    let verify_targets = match cfg.workload {
+        WorkloadKind::Large => {
+            let first = specs
+                .first()
+                .ok_or_else(|| anyhow!("large workload missing spec"))?;
+            export_large(recv_store, root_hash, dst_dir, first).await?
         }
-        let safe_rel = sanitize_rel_path(&raw_name)
-            .map_err(|err| anyhow!("invalid exported rel path '{raw_name}': {err}"))?;
-        let dst_path = dst_dir.join(safe_rel);
-        if let Some(parent) = dst_path.parent() {
-            parent_dirs.insert(parent.to_path_buf());
+        WorkloadKind::Small | WorkloadKind::Mixed => {
+            export_collection(recv_store, root_hash, dst_dir, specs, total_bytes).await?
         }
-        targets.push((dst_path, blob_hash, spec.size_bytes));
-    }
-
-    for dir in parent_dirs {
-        fs::create_dir_all(&dir).with_context(|| format!("create export dir {}", dir.display()))?;
-    }
-
-    let mut join_set: JoinSet<Result<ExportedEntry>> = JoinSet::new();
-    let mut total_exported: u64 = 0;
-    let mut verify_targets = Vec::with_capacity(targets.len());
-
-    let mut record_entry = |res: Result<ExportedEntry>| -> Result<()> {
-        let entry = res?;
-        if entry.exported_bytes != entry.expected_size {
-            bail!(
-                "exported byte count mismatch for {}: expected {}, got {}",
-                entry.path.display(),
-                entry.expected_size,
-                entry.exported_bytes
-            );
-        }
-        total_exported = total_exported.saturating_add(entry.exported_bytes);
-        verify_targets.push((entry.path, entry.hash_bytes, entry.expected_size));
-        Ok(())
     };
+    let export_secs = export_start.elapsed().as_secs_f64();
+    let total_wall_secs = total_start.elapsed().as_secs_f64();
 
-    for (dst_path, blob_hash, expected_size) in targets {
-        while join_set.len() >= BOUNDED_CONCURRENCY {
-            let joined = join_set
-                .join_next()
-                .await
-                .ok_or_else(|| anyhow!("export JoinSet unexpectedly empty"))?
-                .context("export task join")?;
-            record_entry(joined)?;
-        }
+    verify_blake3_files(verify_targets).await?;
+    let vm_hwm_kib = read_vm_hwm_kib();
 
-        let store = recv_store.clone();
-        join_set.spawn(async move {
-            let exported_bytes = store
-                .blobs()
-                .export_with_opts(ExportOptions {
-                    hash: blob_hash,
-                    mode: ExportMode::Copy,
-                    target: dst_path.clone(),
-                })
-                .finish()
-                .await
-                .map_err(|err| anyhow!("export {}: {err:?}", dst_path.display()))?;
-            Ok(ExportedEntry {
-                path: dst_path,
-                hash_bytes: *blob_hash.as_bytes(),
-                expected_size,
-                exported_bytes,
-            })
-        });
-    }
-
-    while let Some(res) = join_set.join_next().await {
-        record_entry(res.context("export task join")?)?;
-    }
-
-    if total_exported != expected_total_bytes {
-        bail!(
-            "total exported bytes mismatch: expected {expected_total_bytes}, got {total_exported}"
-        );
-    }
-
-    Ok(verify_targets)
+    Ok(RunTimings {
+        run_index,
+        files: specs.len(),
+        bytes: total_bytes,
+        import_hash_secs,
+        transfer_secs,
+        export_secs,
+        total_wall_secs,
+        vm_hwm_kib,
+    })
 }
 
 pub(super) async fn run_once(
@@ -426,78 +107,63 @@ pub(super) async fn run_once(
     let sender_store = FsStore::load(&sender_store_dir)
         .await
         .map_err(|err| anyhow!("load sender FsStore: {err:?}"))?;
-    let recv_store = FsStore::load(&recv_store_dir)
-        .await
-        .map_err(|err| anyhow!("load recv FsStore: {err:?}"))?;
+    let recv_store = match FsStore::load(&recv_store_dir).await {
+        Ok(store) => store,
+        Err(err) => {
+            let _ = sender_store.shutdown().await;
+            return Err(anyhow!("load recv FsStore: {err:?}"));
+        }
+    };
 
-    let (router, recv_ep) = bind_loopback_pair(cfg.cc, cfg.tuned_windows, &sender_store).await?;
+    let (router, recv_ep) = match bind_loopback_pair(cfg.cc, cfg.tuned_windows, &sender_store).await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = sender_store.shutdown().await;
+            let _ = recv_store.shutdown().await;
+            return Err(err);
+        }
+    };
     let sender_id = router.endpoint().id();
     let downloader = Downloader::new(&recv_store, &recv_ep);
 
-    let total_start = Instant::now();
+    let body_res = run_transfer_body(
+        run_index,
+        cfg,
+        specs,
+        total_bytes,
+        &src_dir,
+        &dst_dir,
+        &sender_store,
+        &recv_store,
+        &downloader,
+        sender_id,
+    )
+    .await;
 
-    let import_start = Instant::now();
-    let root_hash = match cfg.workload {
-        WorkloadKind::Large => {
-            let first = specs
-                .first()
-                .ok_or_else(|| anyhow!("large workload missing spec"))?;
-            stage_large(&sender_store, &src_dir, first).await?
-        }
-        WorkloadKind::Small | WorkloadKind::Mixed => {
-            stage_collection(&sender_store, &src_dir, specs).await?
-        }
-    };
-    let import_hash_secs = import_start.elapsed().as_secs_f64();
-
-    let transfer_start = Instant::now();
-    download_payload(&downloader, cfg.workload, root_hash, sender_id).await?;
-    let transfer_secs = transfer_start.elapsed().as_secs_f64();
-
-    let export_start = Instant::now();
-    let verify_targets = match cfg.workload {
-        WorkloadKind::Large => {
-            let first = specs
-                .first()
-                .ok_or_else(|| anyhow!("large workload missing spec"))?;
-            export_large(&recv_store, root_hash, &dst_dir, first).await?
-        }
-        WorkloadKind::Small | WorkloadKind::Mixed => {
-            export_collection(&recv_store, root_hash, &dst_dir, specs, total_bytes).await?
-        }
-    };
-    let export_secs = export_start.elapsed().as_secs_f64();
-    let total_wall_secs = total_start.elapsed().as_secs_f64();
-
-    verify_blake3_files(verify_targets).await?;
-    let vm_hwm_kib = read_vm_hwm_kib();
-
-    downloader
+    // Always tear down router, endpoint, and FsStore even if a mid-run step failed.
+    let idle_res = downloader
         .wait_idle()
         .await
-        .map_err(|err| anyhow!("downloader wait_idle: {err:?}"))?;
-    router
+        .map_err(|err| anyhow!("downloader wait_idle: {err:?}"));
+    let router_res = router
         .shutdown()
         .await
-        .map_err(|err| anyhow!("router shutdown: {err:?}"))?;
+        .map_err(|err| anyhow!("router shutdown: {err:?}"));
     recv_ep.close().await;
     // `Router::shutdown` already invokes `BlobsProtocol::shutdown()`, closing `sender_store`.
     drop(sender_store);
-    recv_store
+    let recv_store_res = recv_store
         .shutdown()
         .await
-        .map_err(|err| anyhow!("recv store shutdown: {err:?}"))?;
+        .map_err(|err| anyhow!("recv store shutdown: {err:?}"));
 
-    Ok(RunMetrics::from_timings(RunTimings {
-        run_index,
-        files: specs.len(),
-        bytes: total_bytes,
-        import_hash_secs,
-        transfer_secs,
-        export_secs,
-        total_wall_secs,
-        vm_hwm_kib,
-    }))
+    let timings = body_res?;
+    idle_res?;
+    router_res?;
+    recv_store_res?;
+
+    Ok(RunMetrics::from_timings(timings))
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -545,6 +211,11 @@ pub(super) async fn execute_benchmark(cfg: &Config) -> Result<BenchmarkReport> {
     }
 
     let report = build_report(cfg, &specs, total_bytes, runs);
+    print_summary(&report);
+    Ok(report)
+}
+
+fn print_summary(report: &BenchmarkReport) {
     let peak_str = report
         .peak_vm_hwm_mib
         .map_or_else(|| "n/a".to_owned(), |m| format!("{m:.1} MiB"));
@@ -586,6 +257,4 @@ pub(super) async fn execute_benchmark(cfg: &Config) -> Result<BenchmarkReport> {
         report.import_hash_share_pct.max,
     );
     println!("  peak_VmHWM    : {peak_str}");
-
-    Ok(report)
 }

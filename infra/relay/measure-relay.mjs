@@ -47,9 +47,9 @@ function makeUser(name, extraEnv) {
       ...process.env,
       ARC_IPC_PATH: path.join(home, "ipc", `${name}.sock`),
       ARC_DATA_DIR: path.join(home, "data"),
-      ARC_DEVICE_NAME: name,
+      ARC_DISPLAY_NAME: name,
       ARC_DAEMON_BIN: path.resolve(values.arcd),
-      ARC_NO_UPDATE_NOTIFIER: "1",
+      ARC_NO_UPDATE_CHECK: "1",
       ARC_INSECURE_DEV_KEY: "1",
       ...extraEnv,
     },
@@ -119,57 +119,74 @@ async function rejectsMissingToken(port) {
     ARC_PUBLIC_RELAYS: "off",
   });
   await ok(user, ["daemon", "start", "--force-relay"]);
-  await new Promise((r) => setTimeout(r, 3000));
-  const doctor = (await ok(user, ["doctor"])).result;
-  const detail = findCheck(doctor, "relay")?.detail ?? "";
-  await arc(user, ["daemon", "stop"]);
-  const home = detail.match(/home=([^,]*)/)?.[1] ?? "?";
-  const verdict =
-    /connected\)/.test(home) && !/not connected/.test(home) ? "ACCEPTED (bad)" : "rejected (good)";
-  console.log(`no token: relay ${verdict}; home=${home}`);
+  try {
+    await new Promise((r) => setTimeout(r, 3000));
+    const doctor = (await ok(user, ["doctor"])).result;
+    const detail = findCheck(doctor, "relay")?.detail ?? "";
+    const home = detail.match(/home=([^,]*)/)?.[1] ?? "?";
+    const accepted = /connected\)/.test(home) && !/not connected/.test(home);
+    console.log(`no token: relay ${accepted ? "ACCEPTED (bad)" : "rejected (good)"}; home=${home}`);
+    if (accepted) {
+      throw new Error(`Relay unexpectedly accepted connection without access token (home=${home})`);
+    }
+  } finally {
+    await arc(user, ["daemon", "stop"]);
+  }
 }
 
 async function measure(label, extraEnv, mib) {
   const alice = makeUser(`a-${label}`, extraEnv);
   const bob = makeUser(`b-${label}`, extraEnv);
-  await ok(alice, ["daemon", "start", "--force-relay"]);
-  await ok(bob, ["daemon", "start", "--force-relay"]);
-  const doctor = (await ok(alice, ["doctor"])).result;
-  const relayCheck = findCheck(doctor, "relay")?.detail ?? "";
-  const file = path.join(alice.work, "payload.bin");
-  const fd = fs.openSync(file, "w");
-  for (let i = 0; i < mib; i += 1) {
-    fs.writeSync(fd, randomBytes(1 << 20));
+  try {
+    await ok(alice, ["daemon", "start", "--force-relay"]);
+    await ok(bob, ["daemon", "start", "--force-relay"]);
+    const doctor = (await ok(alice, ["doctor"])).result;
+    const relayCheck = findCheck(doctor, "relay")?.detail ?? "";
+    const file = path.join(alice.work, "payload.bin");
+    const fd = fs.openSync(file, "w");
+    try {
+      for (let i = 0; i < mib; i += 1) {
+        fs.writeSync(fd, randomBytes(1 << 20));
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    const sent = await ok(alice, ["send", file, "--force-relay"]);
+    const got = await ok(bob, [
+      "get",
+      sent.result.ticket,
+      "--out",
+      path.join(bob.work, "in"),
+      "--force-relay",
+    ]);
+    const seconds = got.ms / 1000;
+    const route =
+      JSON.stringify(got.lines)
+        .match(/"route":"([^"]+)"/g)
+        ?.at(-1) ?? "route unknown";
+    const rate = mib / seconds;
+    console.log(
+      `${label}: ${mib} MiB in ${seconds.toFixed(1)} s = ${rate.toFixed(2)} MiB/s (${(rate * 1024).toFixed(0)} KiB/s), ${route}`,
+    );
+    console.log(`  doctor relay: ${relayCheck}`);
+    console.log(`  doctor direct_path: ${findCheck(doctor, "direct_path")?.detail ?? ""}`);
+    return rate;
+  } finally {
+    await arc(alice, ["daemon", "stop"]);
+    await arc(bob, ["daemon", "stop"]);
   }
-  fs.closeSync(fd);
-  const sent = await ok(alice, ["send", file, "--force-relay"]);
-  const got = await ok(bob, [
-    "get",
-    sent.result.ticket,
-    "--out",
-    path.join(bob.work, "in"),
-    "--force-relay",
-  ]);
-  const seconds = got.ms / 1000;
-  const route =
-    JSON.stringify(got.lines)
-      .match(/"route":"([^"]+)"/g)
-      ?.at(-1) ?? "route unknown";
-  const rate = mib / seconds;
-  console.log(
-    `${label}: ${mib} MiB in ${seconds.toFixed(1)} s = ${rate.toFixed(2)} MiB/s (${(rate * 1024).toFixed(0)} KiB/s), ${route}`,
-  );
-  console.log(`  doctor relay: ${relayCheck}`);
-  console.log(`  doctor direct_path: ${findCheck(doctor, "direct_path")?.detail ?? ""}`);
-  await arc(alice, ["daemon", "stop"]);
-  await arc(bob, ["daemon", "stop"]);
-  return rate;
 }
 
+let cleanedUp = false;
 function cleanup() {
+  if (cleanedUp) {
+    return;
+  }
+  cleanedUp = true;
   for (const c of children) {
     c.kill("SIGTERM");
   }
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 process.on("exit", cleanup);
 
@@ -191,6 +208,7 @@ const gen = spawnSync(
 );
 if (gen.status !== 0) {
   console.error(gen.stderr);
+  cleanup();
   process.exit(1);
 }
 const token = gen.stderr.match(/: ([0-9a-f]{20,})/)?.[1];

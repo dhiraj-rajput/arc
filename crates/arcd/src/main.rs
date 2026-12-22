@@ -6,6 +6,10 @@ use arcd::cli::{CliAction, parse_args, usage_text};
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));

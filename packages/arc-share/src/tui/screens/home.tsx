@@ -1,5 +1,6 @@
 import { Box, Text } from "ink";
 import { formatBytes, percent } from "../../format.js";
+import { isTransferTerminal } from "../../runtime.js";
 import type { ScreenProps } from "../types.js";
 import { Bar, clean, Dot, Empty, Panel } from "../widgets.js";
 
@@ -7,7 +8,7 @@ const SHOWN = 5;
 
 export function HomeScreen({ snapshot }: ScreenProps) {
   const { contacts, offers, transfers, presence, loaded } = snapshot;
-  const running = transfers.filter((t) => !["complete", "failed", "cancelled"].includes(t.state));
+  const running = transfers.filter((t) => !isTransferTerminal(t.state));
   return (
     <Box flexDirection="column">
       <Panel title={`Contacts (${contacts.length})`}>

@@ -8,7 +8,7 @@ mod outbox;
 mod pairing;
 
 use anyhow::Context;
-use arc_core::{OutboxQueue, PolicyConfig, UnknownRateLimiter};
+use arc_core::{EndpointId, OutboxQueue, PolicyConfig, UnknownRateLimiter};
 use arc_identity::{DeviceKeypair, DeviceRecord, IdentityKeypair, PairingResponder, TrustStore};
 use arc_proto::WireMessage;
 use std::collections::HashMap;
@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
 pub use contacts::ResolvedTarget;
+pub use pairing::{ConfirmPairingOutcome, JoinPairingOutcome, PairingWireOutcome};
 use pairing::{HostPairing, PendingInitiatorConfirm};
 
 struct IdentityInner {
@@ -29,10 +30,11 @@ struct IdentityInner {
     unknown_limiter: UnknownRateLimiter,
     outbox: OutboxQueue,
     responder: Option<PairingResponder>,
+    responder_expires_at_unix: u64,
     host_pairing: Option<HostPairing>,
     host_auto_confirm: bool,
     pending_initiators: HashMap<[u8; 16], PendingInitiatorConfirm>,
-    waiters: HashMap<[u8; 16], oneshot::Sender<WireMessage>>,
+    waiters: HashMap<[u8; 16], (EndpointId, oneshot::Sender<WireMessage>)>,
 }
 
 /// Thread-safe daemon identity, trust, pairing, and outbox manager.

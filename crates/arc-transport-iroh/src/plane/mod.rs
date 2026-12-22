@@ -14,7 +14,7 @@ mod staging;
 
 pub(crate) use fetch::{FetchContext, fetch_by_ticket_blobs, fetch_offer_blobs};
 pub use send::MAX_CONCURRENT_SMALL_IMPORTS;
-pub(crate) use send::send_file_blobs;
+pub(crate) use send::{delete_tags_for_hash, send_file_blobs};
 
 /// Removes a staging file when it goes out of scope.
 struct TempFileCleanup(PathBuf);

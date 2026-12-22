@@ -29,10 +29,6 @@ pub enum TransportError {
     #[error("iroh-blobs error: {0}")]
     Blobs(String),
 
-    /// mDNS address lookup initialization failure.
-    #[error("mDNS lookup error: {0}")]
-    Mdns(String),
-
     /// Control or data stream failed or timed out.
     #[error("stream error: {0}")]
     Stream(String),

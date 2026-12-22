@@ -12,10 +12,10 @@ import type { DaemonCommandContext } from "./context.js";
 
 const BYTE_UNITS: Record<string, number> = {
   "": 1,
-  k: 1_000,
-  m: 1_000_000,
-  g: 1_000_000_000,
-  t: 1_000_000_000_000,
+  k: 1024,
+  m: 1024 ** 2,
+  g: 1024 ** 3,
+  t: 1024 ** 4,
   ki: 1024,
   mi: 1024 ** 2,
   gi: 1024 ** 3,

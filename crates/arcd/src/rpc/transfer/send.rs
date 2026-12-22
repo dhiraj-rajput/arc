@@ -1,29 +1,31 @@
 //! `send`, offer delivery and the offline fallback.
 
-use crate::identity::ResolvedTarget;
-use crate::rpc::core_error_response;
-use crate::rpc::{
-    Clock, DISPLAY_WIDTH_CAP, DaemonContext, HistoryRecord, HistoryStatus, JsonRpcId, NetworkMode,
-    OfferSummary, OutboxItem, PathBuf, RPC_INVALID_PARAMS, SendOutcomeState, SendParams,
-    SendResult, SendState, SystemClock, Ticket, encode_hex, err_response, ok_response,
-    sanitize_display, validate_mode_flags, warn,
+use std::path::PathBuf;
+
+use arc_core::{
+    Clock, DISPLAY_WIDTH_CAP, HistoryRecord, HistoryStatus, OutboxItem, SendOutcomeState,
+    SystemClock, encode_hex,
 };
-use arc_proto::WireMessage;
+use arc_ipc::{JsonRpcId, RPC_INVALID_PARAMS, SendParams, SendResult, SendState};
+use arc_proto::{OfferSummary, Ticket, WireMessage};
+use arc_safety::sanitize_display;
+use arc_transport_iroh::NetworkMode;
+use tracing::warn;
+
+use crate::identity::ResolvedTarget;
+use crate::rpc::{
+    DaemonContext, core_error_response, err_response, ok_response, parse_params,
+    validate_mode_flags,
+};
 
 pub(in crate::rpc) async fn handle_send(
     ctx: &DaemonContext,
     id: JsonRpcId,
     params: serde_json::Value,
 ) -> serde_json::Value {
-    let parsed: SendParams = match serde_json::from_value(params) {
+    let parsed: SendParams = match parse_params(&id, "send", params) {
         Ok(p) => p,
-        Err(err) => {
-            return err_response(
-                Some(id),
-                RPC_INVALID_PARAMS,
-                &format!("invalid send params: {err}"),
-            );
-        }
+        Err(resp) => return resp,
     };
 
     if parsed.approve == Some(true) {
@@ -75,12 +77,10 @@ pub(in crate::rpc) async fn handle_send(
                 );
             }
 
-            record_send_history(ctx, &outcome, &paths, now);
+            record_send_history(ctx, &outcome, &paths, now).await;
 
             let state = match outcome.state {
-                SendOutcomeState::Completed => SendState::Completed,
                 SendOutcomeState::Queued => SendState::Queued,
-                SendOutcomeState::Declined => SendState::Declined,
             };
             ok_response(
                 id,
@@ -139,11 +139,18 @@ async fn deliver_or_defer(
         next_retry_unix: now.saturating_add(1),
         created_at_unix: now,
     };
-    match ctx.identity.enqueue_outbox(&ctx.store, item) {
-        Ok(()) => sent(SendState::Deferred),
-        Err(err) => {
+    let identity = ctx.identity.clone();
+    let store = std::sync::Arc::clone(&ctx.store);
+    match tokio::task::spawn_blocking(move || identity.enqueue_outbox(&store, item)).await {
+        Ok(Ok(())) => sent(SendState::Deferred),
+        Ok(Err(err)) => {
             ctx.engine.abandon_offer(&offer_id, &err.to_string());
             core_error_response(id, &err)
+        }
+        Err(join_err) => {
+            let msg = format!("enqueue outbox task failed: {join_err}");
+            ctx.engine.abandon_offer(&offer_id, &msg);
+            err_response(Some(id), arc_ipc::RPC_INTERNAL_ERROR, &msg)
         }
     }
 }
@@ -169,7 +176,7 @@ pub(crate) async fn deliver_offer(
 }
 
 /// Records ticket shares. Offers to a peer are recorded by the engine once the peer answers.
-pub(in crate::rpc) fn record_send_history(
+async fn record_send_history(
     ctx: &DaemonContext,
     outcome: &arc_core::SendOutcome,
     paths: &[PathBuf],
@@ -182,8 +189,7 @@ pub(in crate::rpc) fn record_send_history(
         return;
     };
     let status = match outcome.state {
-        SendOutcomeState::Declined => HistoryStatus::Failed,
-        SendOutcomeState::Completed | SendOutcomeState::Queued => HistoryStatus::Completed,
+        SendOutcomeState::Queued => HistoryStatus::Completed,
     };
 
     let record = HistoryRecord {
@@ -198,7 +204,11 @@ pub(in crate::rpc) fn record_send_history(
         error_reason: None,
         files: Vec::new(),
     };
-    if let Err(err) = ctx.store.append_history(&record, now_unix) {
-        warn!(error = %err, transfer_id = %outcome.transfer_id, "failed to append send history");
+    let store = std::sync::Arc::clone(&ctx.store);
+    let transfer_id = outcome.transfer_id.clone();
+    if let Ok(Err(err)) =
+        tokio::task::spawn_blocking(move || store.append_history(&record, now_unix)).await
+    {
+        warn!(error = %err, %transfer_id, "failed to append send history");
     }
 }

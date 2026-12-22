@@ -1,9 +1,13 @@
-//! `doctor`.
+//! `doctor` network diagnostics RPC handler.
+
+use arc_core::{ProbeStatus, parse_endpoint_id};
+use arc_ipc::{
+    DoctorCheck, DoctorCheckStatus, DoctorParams, DoctorResult, JsonRpcId, RPC_INVALID_PARAMS,
+};
+use arc_safety::sanitize_json_text;
 
 use crate::rpc::{
-    DaemonContext, DoctorCheck, DoctorCheckStatus, DoctorParams, DoctorResult, JsonRpcId,
-    MAX_RPC_ERROR_WIDTH, ProbeStatus, RPC_INVALID_PARAMS, err_response, ok_response,
-    parse_endpoint_id, sanitize_json_text,
+    DaemonContext, MAX_RPC_ERROR_WIDTH, err_response, ok_response, parse_optional_params,
 };
 
 pub(in crate::rpc) async fn handle_doctor(
@@ -11,19 +15,9 @@ pub(in crate::rpc) async fn handle_doctor(
     id: JsonRpcId,
     params: serde_json::Value,
 ) -> serde_json::Value {
-    let parsed: DoctorParams = if params.is_null() {
-        DoctorParams::default()
-    } else {
-        match serde_json::from_value(params) {
-            Ok(p) => p,
-            Err(err) => {
-                return err_response(
-                    Some(id),
-                    RPC_INVALID_PARAMS,
-                    &format!("invalid doctor params: {err}"),
-                );
-            }
-        }
+    let parsed: DoctorParams = match parse_optional_params(&id, "doctor", params) {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
 
     let test_peer = match parsed.peer.as_deref() {
@@ -34,7 +28,8 @@ pub(in crate::rpc) async fn handle_doctor(
         None => None,
     };
 
-    let probes = ctx.transport.doctor_probe_with_peer(test_peer).await;
+    let probe_relay = parsed.probe_relay.unwrap_or(true);
+    let probes = ctx.transport.doctor_probe(test_peer, probe_relay).await;
     let mut ok = true;
     let checks = probes
         .into_iter()

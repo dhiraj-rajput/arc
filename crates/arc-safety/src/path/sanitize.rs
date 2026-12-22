@@ -13,7 +13,7 @@ fn has_drive_prefix(text: &str) -> bool {
 /// Longest component produced by [`sanitize_component`]; leaves room for a ` (n)` suffix.
 const MAX_SANITIZED_BYTES: usize = 240;
 
-/// Shortens `name` to the filesystem limit, keeping a short extension.
+/// Shortens `name` to `MAX_SANITIZED_BYTES`, keeping a short extension if present.
 fn truncate_component(name: String) -> String {
     if name.len() <= MAX_SANITIZED_BYTES {
         return name;
@@ -28,6 +28,35 @@ fn truncate_component(name: String) -> String {
         end = end.saturating_sub(1);
     }
     format!("{}{ext}", name.get(..end).unwrap_or(""))
+}
+
+/// Escapes any trailing `.` or `' '` characters into `_2E` / `_20`.
+fn escape_trailing_dots_and_spaces(s: &mut String) {
+    let trimmed_len = s.trim_end_matches(['.', ' ']).len();
+    if trimmed_len < s.len() {
+        let trailing = s.split_off(trimmed_len);
+        for ch in trailing.chars() {
+            append_byte_escapes(s, ch);
+        }
+    }
+}
+
+/// Re-escapes trailing dots/spaces exposed by truncation while staying strictly `<= MAX_SANITIZED_BYTES`.
+fn sanitize_trailing_within_limit(mut s: String) -> String {
+    let trimmed_len = s.trim_end_matches(['.', ' ']).len();
+    if trimmed_len == s.len() {
+        return s;
+    }
+    let trailing = s.split_off(trimmed_len);
+    let budget = MAX_SANITIZED_BYTES.saturating_sub(s.len());
+    let max_escapes = budget.checked_div(3).unwrap_or(0);
+    for ch in trailing.chars().take(max_escapes) {
+        append_byte_escapes(&mut s, ch);
+    }
+    if s.is_empty() {
+        s.push('_');
+    }
+    s
 }
 
 /// Validates and normalizes an untrusted relative manifest path (`C01`, `B18`).
@@ -80,6 +109,7 @@ pub fn sanitize_rel_path(raw: &str) -> Result<PathBuf, SafetyError> {
 /// - Escapes trailing `.` and `' '` characters (`_2E` / `_20`) so Windows never strips them silently.
 /// - Prefixes Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`,
 ///   `LPT1`..`LPT9`, bare or with extension, case-insensitive) with `_`.
+/// - Truncates AFTER expansion and prefixing so the final component is guaranteed `<= 255` bytes.
 #[must_use]
 pub fn sanitize_component(name: &str) -> String {
     if name.is_empty() {
@@ -95,28 +125,31 @@ pub fn sanitize_component(name: &str) -> String {
         }
     }
 
-    let mut escaped = truncate_component(escaped);
-
-    // Escape any trailing dots or spaces so Windows never strips them or collides.
-    let trimmed_len = escaped.trim_end_matches(['.', ' ']).len();
-    if trimmed_len < escaped.len() {
-        let trailing = escaped.split_off(trimmed_len);
-        for ch in trailing.chars() {
-            append_byte_escapes(&mut escaped, ch);
-        }
-    }
+    // Escape trailing dots/spaces before truncation so short names preserve full `_2E`/`_20`.
+    escape_trailing_dots_and_spaces(&mut escaped);
 
     if escaped.is_empty() || escaped == "." || escaped == ".." {
         return "_".to_owned();
     }
 
-    // Check stem before first '.' (trimmed of trailing spaces) against Windows reserved names.
+    // Prefix Windows reserved device stems before truncation so truncation cannot grow past limit.
     let stem = escaped.split('.').next().unwrap_or(&escaped).trim_end();
     if is_windows_reserved_stem(stem) {
         let mut prefixed = String::with_capacity(escaped.len().saturating_add(1));
         prefixed.push('_');
         prefixed.push_str(&escaped);
-        return prefixed;
+        escaped = prefixed;
+    }
+
+    // Truncate AFTER trailing expansion and reserved-stem prefixing, then re-sanitize any
+    // trailing dot or space newly exposed at the cut point.
+    if escaped.len() > MAX_SANITIZED_BYTES {
+        escaped = truncate_component(escaped);
+        escaped = sanitize_trailing_within_limit(escaped);
+    }
+
+    if escaped.is_empty() || escaped == "." || escaped == ".." {
+        return "_".to_owned();
     }
 
     escaped

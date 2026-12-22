@@ -16,13 +16,14 @@ export interface Cell {
  * (docs/ARC-PLAN.md §13.3).
  */
 function safeChar(ch: string): string {
-  const code = ch.codePointAt(0) ?? 0;
+  const code = ch.codePointAt(0);
+  if (code === undefined) return " ";
   const printable =
     (code >= 0x20 && code <= 0x7e) ||
     (code >= 0xa1 && code <= 0xac) ||
     (code >= 0xae && code <= 0x2ff) ||
     (code >= 0x2500 && code <= 0x25cf);
-  return printable ? ch : "?";
+  return printable ? String.fromCodePoint(code) : "?";
 }
 
 export class Canvas {

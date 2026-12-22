@@ -1,6 +1,6 @@
 import { sanitizeTerminalText } from "./escape.js";
 import type { OfferItem, OfferRespondParams, OffersListResult, RecvParams } from "./ipc-types.js";
-import { type IpcConnectionLike, NO_TIMEOUT } from "./runtime.js";
+import { errMessage, type IpcConnectionLike, NO_TIMEOUT } from "./runtime.js";
 
 const POLL_MS = 1_000;
 
@@ -25,13 +25,20 @@ function describeOffer(offer: OfferItem): string {
   );
 }
 
-/** Returns `false` once the user asks to stop. */
+/** Returns `false` once the user asks to stop or closes stdin (Ctrl+D). */
 async function answerOffer(options: ReceiveLoopOptions, offer: OfferItem): Promise<boolean> {
   const { client, stdout, outDir } = options;
   stdout.write(describeOffer(offer));
-  const answer = (await options.ask("Accept? [y]es / [n]o / [s]kip / [q]uit: "))
-    .trim()
-    .toLowerCase();
+  let raw: string;
+  try {
+    raw = await options.ask("Accept? [y]es / [n]o / [s]kip / [q]uit: ");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ERR_USE_AFTER_CLOSE") {
+      return false;
+    }
+    throw err;
+  }
+  const answer = raw.trim().toLowerCase();
   if (answer === "q") {
     return false;
   }
@@ -50,8 +57,7 @@ async function answerOffer(options: ReceiveLoopOptions, offer: OfferItem): Promi
     stdout.write(answer === "y" ? "Received.\n" : "Declined.\n");
   } catch (err) {
     options.endStatusLine?.();
-    const message = err instanceof Error ? err.message : String(err);
-    stdout.write(`Failed: ${sanitizeTerminalText(message)}\n`);
+    stdout.write(`Failed: ${sanitizeTerminalText(errMessage(err))}\n`);
   }
   return true;
 }

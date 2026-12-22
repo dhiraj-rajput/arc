@@ -17,6 +17,8 @@
 //! - `L07`: Startup `.arc-tmp` janitor removes stale `.partial` files while keeping active resumable partials
 //! - `arc verify`: `verify` RPC returns `ok: true` on intact file and `ok: false` after byte tampering
 
+mod common;
+
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -24,104 +26,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_ipc::{
     GetParams, GetResult, Handshake, HandshakeParams, HistoryParams, HistoryResult,
-    IPC_PROTOCOL_VERSION, LocalIpcStream, MAX_IPC_LINE_BYTES, SendParams, SendResult,
-    TransferControlParams, TransferControlResult, VerifyParams, VerifyResult, read_bounded_line,
-    write_json_line,
+    IPC_PROTOCOL_VERSION, SendParams, SendResult, TransferControlParams, TransferControlResult,
+    VerifyParams, VerifyResult,
 };
-use arc_storage::{
-    ArcStore, HistoryRecord, HistoryStatus, MAX_HISTORY_ENTRIES, RangeBitfield, ResumeRecord,
+use arc_storage::{ArcStore, HistoryRecord, HistoryStatus, MAX_HISTORY_ENTRIES, ResumeRecord};
+use common::{
+    IpcClient, connect_ipc, deterministic_bytes, ipc_endpoint_path, rpc_ok, start_lan_daemon,
 };
-use arc_transport_iroh::{MdnsMode, NetworkMode};
-use arcd::{DaemonConfig, StartedDaemon, start_daemon};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufRead, BufReader, ReadHalf, WriteHalf};
-
-type IpcClient = (
-    BufReader<ReadHalf<LocalIpcStream>>,
-    WriteHalf<LocalIpcStream>,
-);
-
-fn deterministic_bytes(len: usize, seed: u64) -> Vec<u8> {
-    let mut out = vec![0u8; len];
-    let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
-    for chunk in out.chunks_mut(8) {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        let bytes = z.to_le_bytes();
-        let n = chunk.len();
-        chunk.copy_from_slice(&bytes[..n]);
-    }
-    out
-}
-
-// Windows pipe names do not live in a directory.
-#[cfg_attr(windows, allow(unused_variables))]
-fn ipc_endpoint_path(base: &Path, label: &str) -> PathBuf {
-    #[cfg(unix)]
-    {
-        base.join(format!("{label}.sock"))
-    }
-    #[cfg(windows)]
-    {
-        let pid = std::process::id();
-        PathBuf::from(format!(r"\\.\pipe\arc-test-{label}-{pid}"))
-    }
-}
-
-async fn connect_ipc(ipc_path: &Path) -> IpcClient {
-    let (read_half, write_half) =
-        tokio::io::split(LocalIpcStream::connect(ipc_path).await.unwrap());
-    (BufReader::new(read_half), write_half)
-}
-
-async fn rpc_call<R: AsyncBufRead + Unpin, T: serde::de::DeserializeOwned>(
-    writer: &mut WriteHalf<LocalIpcStream>,
-    reader: &mut R,
-    id: i64,
-    method: &str,
-    params: Option<serde_json::Value>,
-) -> (T, Vec<serde_json::Value>) {
-    let req = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": method,
-        "params": params,
-    });
-    write_json_line(writer, &req).await.unwrap();
-
-    let mut notifications = Vec::new();
-    loop {
-        let line = read_bounded_line(reader, MAX_IPC_LINE_BYTES)
-            .await
-            .unwrap()
-            .expect("unexpected EOF waiting for RPC response");
-        let val: serde_json::Value = serde_json::from_str(&line).unwrap();
-        if val.get("id").and_then(serde_json::Value::as_i64) == Some(id) {
-            if let Some(err) = val.get("error") {
-                panic!("unexpected JSON-RPC error for {method}: {err}");
-            }
-            let result = serde_json::from_value::<T>(val["result"].clone()).unwrap();
-            return (result, notifications);
-        }
-        notifications.push(val);
-    }
-}
-
-async fn start_single_daemon(data_dir: PathBuf, ipc_path: PathBuf) -> StartedDaemon {
-    start_daemon(DaemonConfig {
-        mode: NetworkMode::LanOnly,
-        data_dir: Some(data_dir),
-        ipc_path: Some(ipc_path),
-        mdns: MdnsMode::Off,
-        loopback_only: true,
-        ..DaemonConfig::default()
-    })
-    .await
-    .unwrap()
-}
 
 async fn send_file_and_plant_corrupt_partial(
     sender_client: &mut IpcClient,
@@ -138,7 +50,7 @@ async fn send_file_and_plant_corrupt_partial(
         ..Default::default()
     })
     .unwrap();
-    let (send_res, _): (SendResult, _) = rpc_call(
+    let (send_res, _): (SendResult, _) = rpc_ok(
         &mut sender_client.1,
         &mut sender_client.0,
         2,
@@ -166,7 +78,7 @@ async fn verify_intact_and_tampered_via_rpc(
         path: received_file.to_string_lossy().into_owned(),
     })
     .unwrap();
-    let (verify_ok, _): (VerifyResult, _) = rpc_call(
+    let (verify_ok, _): (VerifyResult, _) = rpc_ok(
         &mut recv_client.1,
         &mut recv_client.0,
         4,
@@ -181,7 +93,7 @@ async fn verify_intact_and_tampered_via_rpc(
     let mut tampered = fs::read(received_file).unwrap();
     tampered[0] ^= 0xFF;
     fs::write(received_file, &tampered).unwrap();
-    let (verify_bad, _): (VerifyResult, _) = rpc_call(
+    let (verify_bad, _): (VerifyResult, _) = rpc_ok(
         &mut recv_client.1,
         &mut recv_client.0,
         6,
@@ -199,7 +111,7 @@ async fn assert_handshake_caps(recv_client: &mut IpcClient) {
         protocol_version: IPC_PROTOCOL_VERSION,
     })
     .unwrap();
-    let (hs_res, _): (Handshake, _) = rpc_call(
+    let (hs_res, _): (Handshake, _) = rpc_ok(
         &mut recv_client.1,
         &mut recv_client.0,
         1,
@@ -207,16 +119,25 @@ async fn assert_handshake_caps(recv_client: &mut IpcClient) {
         Some(hs),
     )
     .await;
-    for cap in ["verify", "history", "pause", "resume"] {
+    for cap in [
+        "verify",
+        "history",
+        "pause",
+        "resume",
+        "transfers.list",
+        "config",
+        "contacts.presence",
+        "offers.manifest",
+    ] {
         assert!(hs_res.capabilities.iter().any(|c| c == cap));
     }
 }
 
 async fn assert_history_after_restart(recv_data: PathBuf, recv_ipc: PathBuf) {
-    let recv_restarted = start_single_daemon(recv_data, recv_ipc.clone()).await;
+    let recv_restarted = start_lan_daemon(recv_data, recv_ipc.clone()).await;
     let mut restarted_client = connect_ipc(&recv_ipc).await;
 
-    let (hist_all, _): (HistoryResult, _) = rpc_call(
+    let (hist_all, _): (HistoryResult, _) = rpc_ok(
         &mut restarted_client.1,
         &mut restarted_client.0,
         7,
@@ -232,7 +153,7 @@ async fn assert_history_after_restart(recv_data: PathBuf, recv_ipc: PathBuf) {
             .all(|e| e.status == "completed" && e.direction == "get")
     );
 
-    let (hist_limited, _): (HistoryResult, _) = rpc_call(
+    let (hist_limited, _): (HistoryResult, _) = rpc_ok(
         &mut restarted_client.1,
         &mut restarted_client.0,
         8,
@@ -259,8 +180,8 @@ async fn verify_history_across_restart_d18_dedup_and_d05_recovery() {
 
     let sender_ipc = ipc_endpoint_path(tmp.path(), "phase2-sender");
     let recv_ipc = ipc_endpoint_path(tmp.path(), "phase2-recv");
-    let sender = start_single_daemon(tmp.path().join("sender-data"), sender_ipc.clone()).await;
-    let recv = start_single_daemon(recv_data.clone(), recv_ipc.clone()).await;
+    let sender = start_lan_daemon(tmp.path().join("sender-data"), sender_ipc.clone()).await;
+    let recv = start_lan_daemon(recv_data.clone(), recv_ipc.clone()).await;
     recv.transport
         .add_peer_addr(sender.transport.endpoint_addr());
 
@@ -288,7 +209,7 @@ async fn verify_history_across_restart_d18_dedup_and_d05_recovery() {
         ..Default::default()
     })
     .unwrap();
-    let (get_res_1, notifs_1): (GetResult, _) = rpc_call(
+    let (get_res_1, notifs_1): (GetResult, _) = rpc_ok(
         &mut recv_client.1,
         &mut recv_client.0,
         3,
@@ -321,7 +242,7 @@ async fn verify_history_across_restart_d18_dedup_and_d05_recovery() {
         ..Default::default()
     })
     .unwrap();
-    let (get_res_2, notifs_2): (GetResult, _) = rpc_call(
+    let (get_res_2, notifs_2): (GetResult, _) = rpc_ok(
         &mut recv_client.1,
         &mut recv_client.0,
         5,
@@ -364,7 +285,9 @@ fn seed_store_for_reconcile_and_janitor(data_dir: &Path, dl_dir: &Path) -> Seede
     let two_days_ago = now_sys - Duration::from_hours(48);
 
     let c14_dest = dl_dir.join("c14-finished.bin");
-    fs::write(&c14_dest, vec![0x42u8; 2048]).unwrap();
+    let c14_bytes = vec![0x42u8; 2048];
+    let c14_hash = *blake3::hash(&c14_bytes).as_bytes();
+    fs::write(&c14_dest, &c14_bytes).unwrap();
 
     let resumable_partial = tmp_dir.join("resumable.partial");
     fs::write(&resumable_partial, vec![0x11u8; 1024]).unwrap();
@@ -405,17 +328,14 @@ fn seed_store_for_reconcile_and_janitor(data_dir: &Path, dl_dir: &Path) -> Seede
             .unwrap();
     }
 
-    let bitfield_2 = RangeBitfield::new(2).to_bytes();
-    let bitfield_4 = RangeBitfield::new(4).to_bytes();
-    for (transfer_id, root_hash, temp_path, dest_path, total_bytes, chunk_count, bitfield_bytes) in [
+    for (transfer_id, root_hash, temp_path, dest_path, total_bytes, chunk_count) in [
         (
             "c14-tx",
-            [0xC4; 32],
+            c14_hash,
             tmp_dir.join("c14-missing.partial"),
             c14_dest.clone(),
             2048,
             2,
-            bitfield_2,
         ),
         (
             "c13-orphan",
@@ -424,7 +344,6 @@ fn seed_store_for_reconcile_and_janitor(data_dir: &Path, dl_dir: &Path) -> Seede
             dl_dir.join("vanished.bin"),
             4096,
             4,
-            bitfield_4.clone(),
         ),
         (
             "d12-resumable",
@@ -433,7 +352,6 @@ fn seed_store_for_reconcile_and_janitor(data_dir: &Path, dl_dir: &Path) -> Seede
             dl_dir.join("resumable.bin"),
             4096,
             4,
-            bitfield_4,
         ),
     ] {
         store
@@ -445,7 +363,7 @@ fn seed_store_for_reconcile_and_janitor(data_dir: &Path, dl_dir: &Path) -> Seede
                 total_bytes,
                 chunk_size: 1024,
                 chunk_count,
-                bitfield_bytes,
+                bitfield_bytes: Vec::new(),
                 temp_path,
                 dest_path,
                 paused: false,
@@ -472,7 +390,7 @@ async fn l05_history_retention_cap_and_c13_c14_l07_startup_reconciliation_and_pa
     let seeded = seed_store_for_reconcile_and_janitor(&data_dir, &dl_dir);
 
     let ipc_path = ipc_endpoint_path(tmp.path(), "reconcile-d12");
-    let daemon = start_single_daemon(data_dir.clone(), ipc_path.clone()).await;
+    let daemon = start_lan_daemon(data_dir.clone(), ipc_path.clone()).await;
 
     // L07 & C13 & C14 assertions after startup reconciliation + janitor.
     assert!(!seeded.stale_partial.exists());
@@ -488,7 +406,7 @@ async fn l05_history_retention_cap_and_c13_c14_l07_startup_reconciliation_and_pa
     let mut client = connect_ipc(&ipc_path).await;
 
     // L05: history capped at MAX_HISTORY_ENTRIES (200) and includes promoted `c14-tx`.
-    let (hist, _): (HistoryResult, _) = rpc_call(
+    let (hist, _): (HistoryResult, _) = rpc_ok(
         &mut client.1,
         &mut client.0,
         1,
@@ -500,7 +418,7 @@ async fn l05_history_retention_cap_and_c13_c14_l07_startup_reconciliation_and_pa
     assert_eq!(hist.entries[0].transfer_id, "c14-tx");
 
     // D12: pause via RPC persists `paused = true` across daemon restart, then resume restores active state.
-    let (paused_res, _): (TransferControlResult, _) = rpc_call(
+    let (paused_res, _): (TransferControlResult, _) = rpc_ok(
         &mut client.1,
         &mut client.0,
         2,
@@ -518,7 +436,7 @@ async fn l05_history_retention_cap_and_c13_c14_l07_startup_reconciliation_and_pa
     drop(client);
     daemon.shutdown().await.unwrap();
 
-    let daemon_restarted = start_single_daemon(data_dir, ipc_path.clone()).await;
+    let daemon_restarted = start_lan_daemon(data_dir, ipc_path.clone()).await;
     assert!(
         daemon_restarted
             .store
@@ -529,7 +447,7 @@ async fn l05_history_retention_cap_and_c13_c14_l07_startup_reconciliation_and_pa
     );
 
     let mut restarted_client = connect_ipc(&ipc_path).await;
-    let (resumed_res, _): (TransferControlResult, _) = rpc_call(
+    let (resumed_res, _): (TransferControlResult, _) = rpc_ok(
         &mut restarted_client.1,
         &mut restarted_client.0,
         3,
@@ -542,7 +460,7 @@ async fn l05_history_retention_cap_and_c13_c14_l07_startup_reconciliation_and_pa
         ),
     )
     .await;
-    assert_eq!(resumed_res.state, "transferring");
+    assert_eq!(resumed_res.state, "queued");
     assert!(
         !daemon_restarted
             .store

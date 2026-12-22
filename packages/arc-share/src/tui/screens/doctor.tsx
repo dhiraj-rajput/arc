@@ -1,38 +1,42 @@
 import { Box, Text, useInput } from "ink";
-import { useCallback, useEffect, useState } from "react";
-import type { DoctorResult } from "../../generated/ipc.js";
+import { useEffect, useState } from "react";
+import type { DoctorResult } from "../../ipc-types.js";
+import { errMessage } from "../../runtime.js";
 import type { ScreenProps } from "../types.js";
 import { clean, Empty } from "../widgets.js";
 
 const MARK = { ok: ["✓", "green"], warn: ["!", "yellow"], fail: ["✗", "red"] } as const;
 
-export function DoctorScreen({ conn, active, say }: ScreenProps) {
+export function DoctorScreen({ conn, say }: ScreenProps) {
   const [result, setResult] = useState<DoctorResult | undefined>();
-
-  const run = useCallback(async () => {
-    setResult(undefined);
-    try {
-      setResult(await conn.call<DoctorResult>("doctor", {}, 30_000));
-    } catch (err) {
-      say(`doctor failed: ${err instanceof Error ? err.message : String(err)}`);
-      setResult({ ok: false, checks: [] });
-    }
-  }, [conn, say]);
+  const [runId, setRunId] = useState(0);
 
   useEffect(() => {
-    if (active && result === undefined) {
-      void run();
-    }
-  }, [active, result, run]);
+    let cancelled = false;
+    setResult(undefined);
+    conn.call<DoctorResult>("doctor", {}, 30_000).then(
+      (res) => {
+        if (!cancelled) {
+          setResult(res);
+        }
+      },
+      (err) => {
+        if (!cancelled) {
+          say(`doctor failed: ${errMessage(err)}`);
+          setResult({ ok: false, checks: [] });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [conn, say, runId]);
 
-  useInput(
-    (input) => {
-      if (input === "r") {
-        void run();
-      }
-    },
-    { isActive: active },
-  );
+  useInput((input) => {
+    if (input === "r" && result !== undefined) {
+      setRunId((n) => n + 1);
+    }
+  });
 
   if (result === undefined) {
     return <Empty loaded={false} text="" />;

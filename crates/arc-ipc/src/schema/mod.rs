@@ -1,22 +1,36 @@
 //! JSON-RPC 2.0 schema types, exported with `ts-rs` and re-exported by
 //! `packages/arc-share/src/ipc-types.ts`.
 
+#[cfg(feature = "ts-export")]
+use std::fmt::Write as _;
+#[cfg(feature = "ts-export")]
 use std::fs;
+#[cfg(feature = "ts-export")]
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "ts-export")]
 use ts_rs::{Config, TS};
 
+#[cfg(feature = "ts-export")]
 use crate::error::IpcError;
 
+mod contacts;
 mod daemon;
+mod diagnostics;
 mod envelope;
-mod identity;
+mod history;
+mod offers;
+mod pairing;
 mod phase5;
 mod transfer;
 
+pub use contacts::*;
 pub use daemon::*;
+pub use diagnostics::*;
 pub use envelope::*;
-pub use identity::*;
+pub use history::*;
+pub use offers::*;
+pub use pairing::*;
 pub use phase5::*;
 pub use transfer::*;
 
@@ -24,6 +38,7 @@ pub use transfer::*;
 ///
 /// Using an isolated temporary export directory inside a single call avoids `ts-rs`'s global
 /// in-process `EXPORT_PATHS` overwrite behavior when `cargo nextest` spawns separate test processes.
+#[cfg(feature = "ts-export")]
 pub fn export_ts_bindings(target_file: &Path) -> Result<PathBuf, IpcError> {
     let parent = target_file
         .parent()
@@ -50,7 +65,10 @@ pub fn export_ts_bindings(target_file: &Path) -> Result<PathBuf, IpcError> {
 
     // Append protocol version constant matching `ipc-types.ts`.
     if !content.contains("export const IPC_PROTOCOL_VERSION") {
-        content.push_str("\nexport const IPC_PROTOCOL_VERSION = 1 as const;\n");
+        let _ = writeln!(
+            content,
+            "\nexport const IPC_PROTOCOL_VERSION = {IPC_PROTOCOL_VERSION} as const;"
+        );
     }
 
     let tmp_target = parent.join(format!(".ipc.ts.tmp.{pid}.{nanos}"));
@@ -60,6 +78,7 @@ pub fn export_ts_bindings(target_file: &Path) -> Result<PathBuf, IpcError> {
     Ok(target_file.to_path_buf())
 }
 
+#[cfg(feature = "ts-export")]
 fn export_all_types(cfg: &Config) -> Result<(), IpcError> {
     macro_rules! export_one {
         ($ty:ty) => {
@@ -135,17 +154,40 @@ fn export_all_types(cfg: &Config) -> Result<(), IpcError> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ts-export"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
+    fn normalize_newlines(s: &str) -> String {
+        s.replace("\r\n", "\n")
+    }
+
     #[test]
     fn export_ipc_ts_bindings() {
-        let out = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let checked_in = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../packages/arc-share/src/generated/ipc.ts");
-        let written = export_ts_bindings(&out).expect("ts-rs export should succeed");
-        let text = fs::read_to_string(&written).expect("generated ipc.ts must be readable");
+        let update_in_place = std::env::var("ARC_UPDATE_IPC_TS").as_deref() == Ok("1");
+
+        let text = if update_in_place {
+            let written = export_ts_bindings(&checked_in).expect("ts-rs export should succeed");
+            fs::read_to_string(&written).expect("generated ipc.ts must be readable")
+        } else {
+            let tmp = tempfile::tempdir().expect("tempdir for drift check");
+            let out = tmp.path().join("ipc.ts");
+            let written = export_ts_bindings(&out).expect("ts-rs export should succeed");
+            let generated = fs::read_to_string(&written).expect("generated ipc.ts readable");
+            let existing = fs::read_to_string(&checked_in).expect(
+                "checked-in generated/ipc.ts must exist; set ARC_UPDATE_IPC_TS=1 to regenerate",
+            );
+            assert_eq!(
+                normalize_newlines(&generated),
+                normalize_newlines(&existing),
+                "packages/arc-share/src/generated/ipc.ts drifted; run with ARC_UPDATE_IPC_TS=1"
+            );
+            generated
+        };
+
         assert!(text.contains("export type Handshake ="));
         assert!(text.contains("export type SendParams ="));
         assert!(text.contains("export type StatusResult ="));

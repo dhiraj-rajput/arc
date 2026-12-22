@@ -1,7 +1,6 @@
 //! JSON-RPC 2.0 envelope types, error codes and the handshake.
 
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 /// IPC protocol version shared between Rust `arc-ipc` and TypeScript `arc-share`.
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
@@ -36,19 +35,21 @@ pub const RPC_DISK_FULL: i32 = 7;
 pub const RPC_PERMISSION: i32 = 8;
 
 /// JSON-RPC 2.0 request/response identifier (`string | number`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(untagged)]
-#[ts(export_to = "ipc.ts")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
 pub enum JsonRpcId {
     /// String request identifier.
     String(String),
     /// Numeric request identifier.
-    Number(#[ts(type = "number")] i64),
+    Number(#[cfg_attr(feature = "ts-export", ts(type = "number"))] i64),
 }
 
 /// JSON-RPC 2.0 request envelope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "ipc.ts")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
 pub struct JsonRpcRequest<TParams> {
     /// Must equal `"2.0"`.
     pub jsonrpc: String,
@@ -58,13 +59,14 @@ pub struct JsonRpcRequest<TParams> {
     pub method: String,
     /// Optional structured parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub params: Option<TParams>,
 }
 
 /// JSON-RPC 2.0 error object.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "ipc.ts")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
 pub struct JsonRpcError {
     /// Numeric error code.
     pub code: i32,
@@ -72,16 +74,20 @@ pub struct JsonRpcError {
     pub message: String,
     /// Optional structured error metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(
-        optional,
-        type = "string | number | boolean | null | unknown[] | Record<string, unknown>"
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(
+            optional,
+            type = "string | number | boolean | null | unknown[] | Record<string, unknown>"
+        )
     )]
     pub data: Option<serde_json::Value>,
 }
 
 /// JSON-RPC 2.0 success response envelope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "ipc.ts")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
 pub struct JsonRpcSuccessResponse<TResult> {
     /// Must equal `"2.0"`.
     pub jsonrpc: String,
@@ -92,8 +98,9 @@ pub struct JsonRpcSuccessResponse<TResult> {
 }
 
 /// JSON-RPC 2.0 error response envelope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "ipc.ts")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
 pub struct JsonRpcErrorResponse {
     /// Must equal `"2.0"`.
     pub jsonrpc: String,
@@ -125,9 +132,10 @@ impl JsonRpcErrorResponse {
 }
 
 /// JSON-RPC 2.0 response union (`success | error`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(untagged)]
-#[ts(export_to = "ipc.ts")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
 pub enum JsonRpcResponse<TResult> {
     /// Success response.
     Success(JsonRpcSuccessResponse<TResult>),
@@ -136,8 +144,9 @@ pub enum JsonRpcResponse<TResult> {
 }
 
 /// JSON-RPC 2.0 server-to-client notification with optional sequence number.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "ipc.ts")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
 pub struct JsonRpcNotification<TParams> {
     /// Must equal `"2.0"`.
     pub jsonrpc: String,
@@ -145,18 +154,19 @@ pub struct JsonRpcNotification<TParams> {
     pub method: String,
     /// Monotonic event cursor for reconnect replay (`I06`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub seq: Option<u64>,
     /// Optional structured event payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub params: Option<TParams>,
 }
 
 /// Parameters for the `"handshake"` RPC method.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "ipc.ts")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
 pub struct HandshakeParams {
     /// Client package semver string.
     pub client_version: String,
@@ -165,9 +175,10 @@ pub struct HandshakeParams {
 }
 
 /// Result returned by the `"handshake"` RPC method.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "ipc.ts")]
+#[cfg_attr(feature = "ts-export", ts(export_to = "ipc.ts"))]
 pub struct Handshake {
     /// Daemon semver string.
     pub daemon_version: String,

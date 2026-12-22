@@ -7,7 +7,7 @@ import type { DaemonCommandContext } from "./context.js";
 export async function runOffersCommand(
   ctx: DaemonCommandContext,
   positionals: string[],
-  values: { out?: unknown; reason?: unknown },
+  values: { out?: unknown; reason?: unknown; select?: unknown },
 ): Promise<number> {
   const action = positionals[1] ?? "ls";
 
@@ -33,9 +33,29 @@ export async function runOffersCommand(
       throw new UsageError("offers accept requires an <offer-id>.");
     }
     const outDir = typeof values.out === "string" ? path.resolve(values.out) : undefined;
+    let selection: number[] | undefined;
+    if (typeof values.select === "string") {
+      const parts = values.select
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (parts.length === 0) {
+        throw new UsageError("--select requires comma-separated zero-based file indices.");
+      }
+      selection = parts.map((part) => {
+        if (!/^\d+$/.test(part)) {
+          throw new UsageError(`Invalid --select index "${sanitizeTerminalText(part)}".`);
+        }
+        return Number(part);
+      });
+    }
     const res = await ctx.client.call<GetResult, OfferRespondParams>(
       "offers.accept",
-      { offerId, ...(outDir ? { outDir } : {}) },
+      {
+        offerId,
+        ...(outDir ? { outDir } : {}),
+        ...(selection ? { selection } : {}),
+      },
       NO_TIMEOUT,
     );
     if (ctx.jsonFlag) {

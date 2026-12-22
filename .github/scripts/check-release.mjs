@@ -26,11 +26,19 @@ for (const [name, version] of optional) {
   }
 }
 const url = typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url;
-const expected = `git+https://github.com/${slug}.git`;
-if (url !== expected) {
-  problems.push(
-    `packages/arc-share/package.json needs "repository": {"type": "git", "url": "${expected}"} for npm provenance (found ${url ?? "none"})`,
-  );
+if (!slug) {
+  if (!url?.startsWith("git+https://github.com/") || !url.endsWith(".git")) {
+    problems.push(
+      `packages/arc-share/package.json needs "repository": {"type": "git", "url": "git+https://github.com/<owner>/<repo>.git"} (found ${url ?? "none"})`,
+    );
+  }
+} else {
+  const expected = `git+https://github.com/${slug}.git`;
+  if (url !== expected) {
+    problems.push(
+      `packages/arc-share/package.json needs "repository": {"type": "git", "url": "${expected}"} for npm provenance (found ${url ?? "none"})`,
+    );
+  }
 }
 
 if (problems.length > 0) {

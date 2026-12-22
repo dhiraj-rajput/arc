@@ -12,6 +12,7 @@ const OPTIONS = {
   port: { type: "string" },
   peer: { type: "string" },
   out: { type: "string" },
+  select: { type: "string" },
   auto: { type: "boolean" },
   limit: { type: "string" },
   search: { type: "string" },

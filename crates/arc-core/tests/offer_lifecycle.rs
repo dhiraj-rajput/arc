@@ -197,3 +197,108 @@ async fn an_undelivered_offer_can_be_delivered_later() {
         Some(OfferState::Complete)
     );
 }
+
+#[tokio::test]
+async fn offer_reply_variants_and_peer_cancel_update_state_and_history() {
+    let (dir, store) = temp_store("reply-variants");
+    let (sender, receiver) = pair();
+    let sender = sender.with_store(Arc::clone(&store));
+    let receiver = receiver.with_store(Arc::clone(&store));
+
+    // 1. Defer keeps the offer delivered, then Failed transitions it to Failed.
+    let o1 = offer(&sender, &receiver).await;
+    sender
+        .handle_wire_message(
+            receiver.endpoint_id(),
+            WireMessage::OfferReply {
+                offer_id: o1.offer_id,
+                kind: OfferReplyKind::Defer,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        sender.offer_state(&o1.offer_id),
+        Some(OfferState::Delivered)
+    );
+
+    sender
+        .handle_wire_message(
+            receiver.endpoint_id(),
+            WireMessage::OfferReply {
+                offer_id: o1.offer_id,
+                kind: OfferReplyKind::Failed {
+                    reason: "disk full".to_owned(),
+                },
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        sender.offer_state(&o1.offer_id),
+        Some(OfferState::Failed { .. })
+    ));
+
+    // 2. Peer Accept transitions outbound offer to Accepted, then Cancel cancels inbound.
+    let o2 = offer(&sender, &receiver).await;
+    receiver
+        .receive_offer(sender.endpoint_id(), o2.clone())
+        .unwrap();
+    sender
+        .handle_wire_message(
+            receiver.endpoint_id(),
+            WireMessage::OfferReply {
+                offer_id: o2.offer_id,
+                kind: OfferReplyKind::Accept {
+                    selection: Some(vec![0]),
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        sender.offer_state(&o2.offer_id),
+        Some(OfferState::Accepted {
+            selection: Some(vec![0]),
+        })
+    );
+
+    receiver
+        .handle_wire_message(
+            sender.endpoint_id(),
+            WireMessage::Cancel {
+                offer_id: o2.offer_id,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        receiver.offer_state(&o2.offer_id),
+        Some(OfferState::Cancelled)
+    );
+
+    // 3. Decline reply records Declined on sender, and list_transfers includes active entries.
+    let o3 = offer(&sender, &receiver).await;
+    sender
+        .handle_wire_message(
+            receiver.endpoint_id(),
+            WireMessage::OfferReply {
+                offer_id: o3.offer_id,
+                kind: OfferReplyKind::Decline {
+                    reason: "busy".to_owned(),
+                },
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        sender.offer_state(&o3.offer_id),
+        Some(OfferState::Declined { .. })
+    ));
+    assert!(!sender.list_transfers().is_empty());
+
+    // 4. Accepting an unknown offer returns OfferNotFound.
+    let missing = receiver
+        .accept_offer([0xFE; 16], None, &PathBuf::from("/recv"))
+        .await
+        .unwrap_err();
+    assert!(matches!(missing, CoreError::OfferNotFound { .. }));
+
+    drop((sender, receiver, store));
+    let _ = std::fs::remove_dir_all(dir);
+}

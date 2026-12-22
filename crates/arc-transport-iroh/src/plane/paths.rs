@@ -1,8 +1,9 @@
 //! Path sanitization, staging directories and hashing helpers.
 
 use std::fs::{self, File};
-use std::io::{self, Read as _};
+use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use arc_safety::{
     MAX_COMPONENT_BYTES, SafetyError, is_dir_read_only, sanitize_component, sanitize_display,
@@ -13,17 +14,12 @@ use iroh_blobs::Hash;
 use super::staging::note_staging_in;
 use crate::error::TransportError;
 
+static EXPORT_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+
 pub(super) fn hash_regular_file(path: &Path) -> io::Result<[u8; 32]> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; 65_536];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(buf.get(..n).unwrap_or(&[]));
-    }
+    hasher.update_reader(file)?;
     Ok(*hasher.finalize().as_bytes())
 }
 
@@ -75,7 +71,11 @@ pub(super) fn ensure_safe_dir_tree(root: &Path, target: &Path) -> Result<(), Tra
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&cur)?;
+                if let Err(create_err) = fs::create_dir(&cur)
+                    && create_err.kind() != io::ErrorKind::AlreadyExists
+                {
+                    return Err(TransportError::Io(create_err));
+                }
             }
             Err(e) => return Err(TransportError::Io(e)),
         }
@@ -104,12 +104,17 @@ pub(super) fn prepare_export_staging_path(
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&tmp_dir)?;
+            if let Err(create_err) = fs::create_dir(&tmp_dir)
+                && create_err.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(TransportError::Io(create_err));
+            }
         }
         Err(e) => return Err(TransportError::Io(e)),
     }
 
-    let stage_path = tmp_dir.join(format!("{}.export", hash.to_hex()));
+    let seq = EXPORT_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stage_path = tmp_dir.join(format!("{}-{seq}.export", hash.to_hex()));
     if let Ok(meta) = fs::symlink_metadata(&stage_path) {
         if meta.file_type().is_symlink() {
             return Err(TransportError::Safety(SafetyError::SymlinkAtDestination {

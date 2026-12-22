@@ -163,3 +163,36 @@ fn e17_clock_skew_one_hour_tolerance_and_true_expiry() {
         Err(ProtoError::Expired)
     ));
 }
+
+#[test]
+fn invalid_hex_in_ticket_rejected() {
+    let encoded = sample_ticket().encode().unwrap();
+    // Replace two valid hex characters with non-hex characters of equal length.
+    let mut bad_chars: Vec<u8> = encoded.into_bytes();
+    let last_idx = bad_chars.len() - 1;
+    bad_chars[last_idx] = b'g';
+    let invalid = String::from_utf8(bad_chars).unwrap();
+    assert!(matches!(
+        Ticket::decode(&invalid, 0),
+        Err(ProtoError::InvalidHex)
+    ));
+
+    let with_space = format!("{TICKET_PREFIX}{}", "zz".repeat(86));
+    assert!(matches!(
+        Ticket::decode(&with_space, 0),
+        Err(ProtoError::InvalidHex)
+    ));
+}
+
+#[test]
+fn uppercase_hex_ticket_accepted() {
+    let ticket = sample_ticket();
+    let encoded = ticket.encode().unwrap();
+    let hex_upper = encoded
+        .strip_prefix(TICKET_PREFIX)
+        .unwrap()
+        .to_ascii_uppercase();
+    let upper_ticket = format!("{TICKET_PREFIX}{hex_upper}");
+    let decoded = Ticket::decode(&upper_ticket, 1_900_000_000).unwrap();
+    assert_eq!(decoded, ticket);
+}

@@ -66,6 +66,27 @@ fn display_width_truncation_uses_unicode_width_and_ellipsis() {
     assert_eq!(truncated, "xxxxxxxxxxxxxxxxxxx…");
 }
 
+#[test]
+fn zero_width_character_dos_is_byte_capped() {
+    let zwsp_flood = "\u{200B}".repeat(100_000);
+    let out = sanitize_display(&zwsp_flood, 20);
+    assert!(
+        out.len() <= 256,
+        "zero-width flood exceeded byte cap: {}",
+        out.len()
+    );
+    assert!(UnicodeWidthStr::width(out.as_str()) <= 20);
+
+    let combining_flood = format!("a{}", "\u{0301}".repeat(100_000));
+    let out2 = sanitize_display(&combining_flood, 20);
+    assert!(
+        out2.len() <= 256,
+        "combining flood exceeded byte cap: {}",
+        out2.len()
+    );
+    assert!(UnicodeWidthStr::width(out2.as_str()) <= 20);
+}
+
 fn contains_forbidden_codepoints(s: &str) -> bool {
     s.chars().any(|ch| {
         matches!(

@@ -1,5 +1,7 @@
 //! How an inbound offer is judged and described.
 
+use std::path::PathBuf;
+
 use super::DaemonIdentityManager;
 use arc_core::{
     AutoAcceptRule, EndpointId, PeerTrustSnapshot, PolicyDecision, PolicyEvalInput, encode_hex,
@@ -68,6 +70,20 @@ impl DaemonIdentityManager {
             &mut guard.unknown_limiter,
         );
         (decision, label, fully_trusted)
+    }
+
+    /// Returns the custom `AutoAccept` destination directory configured for `peer`, if any.
+    #[must_use]
+    pub fn auto_accept_dest_dir(&self, peer: &EndpointId) -> Option<PathBuf> {
+        let guard = self.lock();
+        let contact = guard.trust.find_by_device(peer)?;
+        match &contact.trust {
+            TrustMode::AutoAccept {
+                dest_dir: Some(dir),
+                ..
+            } if !dir.trim().is_empty() => Some(PathBuf::from(dir)),
+            _ => None,
+        }
     }
 
     /// Returns sender label and `fully_trusted` status for a known device endpoint.

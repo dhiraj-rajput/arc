@@ -38,10 +38,23 @@ fn c09_c10_preallocate_and_disk_full_detection() {
         assert!(is_disk_full_error(&io::Error::from_raw_os_error(28)));
         assert!(is_disk_full_error(&io::Error::from_raw_os_error(122)));
     }
+    #[cfg(target_os = "macos")]
+    {
+        // macOS ENOSPC = 28, EDQUOT = 69
+        assert!(is_disk_full_error(&io::Error::from_raw_os_error(28)));
+        assert!(is_disk_full_error(&io::Error::from_raw_os_error(69)));
+    }
+    #[cfg(windows)]
+    {
+        // Windows ERROR_HANDLE_DISK_FULL = 39, ERROR_DISK_FULL = 112, ERROR_DISK_QUOTA_EXCEEDED = 1295
+        assert!(is_disk_full_error(&io::Error::from_raw_os_error(39)));
+        assert!(is_disk_full_error(&io::Error::from_raw_os_error(112)));
+        assert!(is_disk_full_error(&io::Error::from_raw_os_error(1295)));
+    }
 }
 
 #[test]
-fn c11_d04_d05_resumable_out_of_order_chunks_corrupt_chunk_and_unrelated_partial() {
+fn c11_d04_d05_resumable_partial_preserved_and_commit_verifies_full_hash() {
     let dir = TempDir::new().unwrap();
     let dest = dir.path().join("video.bin");
 
@@ -55,9 +68,6 @@ fn c11_d04_d05_resumable_out_of_order_chunks_corrupt_chunk_and_unrelated_partial
 
     let full_size = u64::try_from(full.len()).unwrap();
     let full_hash = *blake3::hash(&full).as_bytes();
-    let h0 = *blake3::hash(&chunk0).as_bytes();
-    let h1 = *blake3::hash(&chunk1).as_bytes();
-    let h2 = *blake3::hash(&chunk2).as_bytes();
 
     // Unrelated partial from another transfer must remain untouched (C11).
     let tmp_dir = dir.path().join(".arc-tmp");
@@ -70,13 +80,16 @@ fn c11_d04_d05_resumable_out_of_order_chunks_corrupt_chunk_and_unrelated_partial
             ResumableReceiverFile::open_or_create(&dest, full_size, full_hash, |_| Ok(1_000_000))
                 .unwrap();
 
-        // Write chunk 2 and chunk 1 out of order; leave chunk 0 unwritten.
-        receiver.write_verified_chunk(8192, &chunk2, &h2).unwrap();
-        receiver.write_verified_chunk(4096, &chunk1, &h1).unwrap();
-
-        // Wrong chunk hash is rejected before touching disk.
-        let bad_err = receiver.write_verified_chunk(0, &chunk0, &h1).unwrap_err();
-        assert!(matches!(bad_err, SafetyError::HashMismatch { .. }));
+        // Populate partial file out-of-order, leaving chunk 0 zeroed.
+        let mut raw = OpenOptions::new()
+            .write(true)
+            .open(receiver.temp_path())
+            .unwrap();
+        raw.seek(SeekFrom::Start(8192)).unwrap();
+        raw.write_all(&chunk2).unwrap();
+        raw.seek(SeekFrom::Start(4096)).unwrap();
+        raw.write_all(&chunk1).unwrap();
+        raw.sync_all().unwrap();
 
         receiver.sync_all().unwrap();
         receiver.temp_path().to_path_buf()
@@ -86,7 +99,7 @@ fn c11_d04_d05_resumable_out_of_order_chunks_corrupt_chunk_and_unrelated_partial
     assert!(partial_path.exists());
     assert!(!dest.exists());
 
-    // D05: corrupt 1 byte in chunk 1 on disk while paused.
+    // D05: corrupt 1 byte in chunk 1 on disk while paused -> commit must fail with HashMismatch.
     {
         let mut raw = OpenOptions::new()
             .read(true)
@@ -98,7 +111,15 @@ fn c11_d04_d05_resumable_out_of_order_chunks_corrupt_chunk_and_unrelated_partial
         raw.sync_all().unwrap();
     }
 
-    // Resume on same partial file.
+    let corrupt_resumed =
+        ResumableReceiverFile::open_or_create(&dest, full_size, full_hash, |_| Ok(1_000_000))
+            .unwrap();
+    assert!(matches!(
+        corrupt_resumed.commit(),
+        Err(SafetyError::HashMismatch { .. })
+    ));
+
+    // Resume again, repair chunk 1 and write chunk 0, then commit atomically.
     let resumed =
         ResumableReceiverFile::open_or_create(&dest, full_size, full_hash, |_| Ok(1_000_000))
             .unwrap();
@@ -106,28 +127,54 @@ fn c11_d04_d05_resumable_out_of_order_chunks_corrupt_chunk_and_unrelated_partial
     assert_eq!(resumed.expected_hash(), &full_hash);
     assert_eq!(resumed.final_path(), dest);
 
-    // D04 + D05: unwritten chunk 0 and corrupted chunk 1 fail verification; intact chunk 2 passes.
-    assert!(!resumed.verify_existing_chunk(0, chunk0.len(), &h0).unwrap());
-    assert!(
-        !resumed
-            .verify_existing_chunk(4096, chunk1.len(), &h1)
-            .unwrap()
-    );
-    assert!(
-        resumed
-            .verify_existing_chunk(8192, chunk2.len(), &h2)
-            .unwrap()
-    );
-
-    // Refetch missing/corrupt chunks and commit atomically.
-    resumed.write_verified_chunk(4096, &chunk1, &h1).unwrap();
-    resumed.write_verified_chunk(0, &chunk0, &h0).unwrap();
+    {
+        let mut raw = OpenOptions::new()
+            .write(true)
+            .open(resumed.temp_path())
+            .unwrap();
+        raw.seek(SeekFrom::Start(0)).unwrap();
+        raw.write_all(&chunk0).unwrap();
+        raw.seek(SeekFrom::Start(4096)).unwrap();
+        raw.write_all(&chunk1).unwrap();
+        raw.sync_all().unwrap();
+    }
 
     let published = resumed.commit().unwrap();
     assert_eq!(published, dest);
     assert_eq!(fs::read(&dest).unwrap(), full);
     assert!(!partial_path.exists());
     assert_eq!(fs::read(&unrelated).unwrap(), b"keep me");
+}
+
+#[test]
+fn resumable_open_subtracts_existing_partial_len_from_space_check() {
+    let dir = TempDir::new().unwrap();
+    let dest = dir.path().join("almost_done.bin");
+    let data = vec![0x55u8; 10_000];
+    let hash = *blake3::hash(&data).as_bytes();
+
+    // Seed an existing 8_000-byte `.partial` file.
+    let tmp_dir = dir.path().join(".arc-tmp");
+    fs::create_dir(&tmp_dir).unwrap();
+    let hex = blake3::Hash::from(hash).to_hex();
+    let partial = tmp_dir.join(format!("{hex}.partial"));
+    fs::write(&partial, &data[..8_000]).unwrap();
+
+    // Only 2_000 additional bytes needed; 1_999 fails with required=2_000.
+    let err =
+        ResumableReceiverFile::open_or_create(&dest, 10_000, hash, |_| Ok(1_999)).unwrap_err();
+    assert!(matches!(
+        err,
+        SafetyError::InsufficientSpace {
+            required: 2_000,
+            available: 1_999
+        }
+    ));
+
+    // With 2_000 bytes free (< full 10_000 size), resuming succeeds cleanly.
+    let resumed =
+        ResumableReceiverFile::open_or_create(&dest, 10_000, hash, |_| Ok(2_000)).unwrap();
+    assert_eq!(resumed.temp_path(), partial);
 }
 
 #[test]
@@ -209,24 +256,13 @@ fn resumable_error_paths_abort_and_reopen_truncate() {
         })
     ));
 
-    // Create, inspect getters, hit chunk bounds & mismatch errors, sync, then abort
+    // Create, inspect getters, sync, then abort
     let rf = ResumableReceiverFile::open_or_create(&dest, 4, hash, |_| Ok(4096)).unwrap();
     assert_eq!(rf.final_path(), dest);
     assert_eq!(rf.expected_size(), 4);
     assert_eq!(rf.expected_hash(), &hash);
     assert!(rf.temp_path().exists());
 
-    assert!(matches!(
-        rf.write_verified_chunk(2, b"abcd", &hash),
-        Err(SafetyError::SizeMismatch { .. })
-    ));
-    let bad_chunk_hash = [0xFFu8; 32];
-    assert!(matches!(
-        rf.write_verified_chunk(0, b"abcd", &bad_chunk_hash),
-        Err(SafetyError::HashMismatch { .. })
-    ));
-    assert!(!rf.verify_existing_chunk(10, 4, &hash).unwrap());
-    assert!(!rf.verify_existing_chunk(0, 4, &hash).unwrap());
     rf.sync_all().unwrap();
     let temp_p = rf.temp_path().to_path_buf();
     rf.abort().unwrap();
@@ -260,7 +296,6 @@ fn resumable_error_paths_abort_and_reopen_truncate() {
 #[test]
 fn c09_c15_resumable_open_errors() {
     let dir = TempDir::new().unwrap();
-    // Error paths: empty destination, parent is a file, `.arc-tmp` is a file, and symlinks.
     assert!(matches!(
         ResumableReceiverFile::open_or_create(std::path::Path::new(""), 4, [0; 32], |_| Ok(100)),
         Err(SafetyError::InvalidPath(_))

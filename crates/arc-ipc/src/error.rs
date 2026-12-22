@@ -76,8 +76,4 @@ pub enum IpcError {
     /// TypeScript binding generation failed.
     #[error("TS binding export failed: {0}")]
     TsExport(String),
-
-    /// IPC connection closed cleanly.
-    #[error("IPC connection closed")]
-    Closed,
 }

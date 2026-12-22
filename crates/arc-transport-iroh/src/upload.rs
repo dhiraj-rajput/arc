@@ -1,12 +1,14 @@
-//! Follows what peers download from this node, using the `iroh-blobs` provider events.
+//! Follows what peers download from this node, using the `iroh-blobs` provider events,
+//! and enforces immediate rejection of cancelled/revoked share hashes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arc_core::{EndpointId, UploadReport};
 use iroh_blobs::protocol::GetRequest;
 use iroh_blobs::provider::events::{
-    ConnectMode, EventMask, EventSender, ProviderMessage, RequestMode, RequestUpdate,
+    AbortReason, ConnectMode, EventMask, EventSender, ProviderMessage, RequestMode, RequestUpdate,
 };
 use tokio::sync::broadcast;
 use tokio::time::MissedTickBehavior;
@@ -15,11 +17,21 @@ const PROVIDER_EVENT_CAPACITY: usize = 64;
 const REPORT_CHANNEL_CAPACITY: usize = 256;
 const REPORT_EVERY: Duration = Duration::from_millis(500);
 
+fn is_revoked(revoked_hashes: &Mutex<HashSet<[u8; 32]>>, hash: &[u8; 32]) -> bool {
+    revoked_hashes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(hash)
+}
+
 /// Returns the event sender to give to `BlobsProtocol` and the channel carrying the reports.
-pub(crate) fn watch_uploads() -> (EventSender, broadcast::Sender<UploadReport>) {
+pub(crate) fn watch_uploads(
+    revoked_hashes: Arc<Mutex<HashSet<[u8; 32]>>>,
+) -> (EventSender, broadcast::Sender<UploadReport>) {
     let mask = EventMask {
         connected: ConnectMode::Notify,
-        get: RequestMode::NotifyLog,
+        get: RequestMode::InterceptLog,
+        get_many: RequestMode::InterceptLog,
         ..EventMask::DEFAULT
     };
     let (events, mut messages) = EventSender::channel(PROVIDER_EVENT_CAPACITY, mask);
@@ -37,7 +49,12 @@ pub(crate) fn watch_uploads() -> (EventSender, broadcast::Sender<UploadReport>) 
                 ProviderMessage::ConnectionClosed(msg) => {
                     peers.remove(&msg.inner.connection_id);
                 }
-                ProviderMessage::GetRequestReceivedNotify(msg) => {
+                ProviderMessage::GetRequestReceived(msg) => {
+                    if is_revoked(&revoked_hashes, msg.inner.request.hash.as_bytes()) {
+                        let _ = msg.tx.send(Err(AbortReason::Permission)).await;
+                        continue;
+                    }
+                    let _ = msg.tx.send(Ok(())).await;
                     let peer = peers.get(&msg.inner.connection_id).copied();
                     let mut request = Request::new(peer, &msg.inner.request);
                     let mut updates = msg.rx;
@@ -50,9 +67,7 @@ pub(crate) fn watch_uploads() -> (EventSender, broadcast::Sender<UploadReport>) 
                                 update = updates.recv() => {
                                     let Ok(Some(update)) = update else { break };
                                     request.apply(&update);
-                                    if request.report.finished
-                                        || matches!(update, RequestUpdate::Aborted(_))
-                                    {
+                                    if request.report.finished || request.aborted {
                                         break;
                                     }
                                 }
@@ -63,6 +78,23 @@ pub(crate) fn watch_uploads() -> (EventSender, broadcast::Sender<UploadReport>) 
                         }
                         let _ = reports.send(request.report);
                     });
+                }
+                ProviderMessage::GetManyRequestReceived(msg) => {
+                    let blocked = {
+                        let guard = revoked_hashes
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        msg.inner
+                            .request
+                            .hashes
+                            .iter()
+                            .any(|h| guard.contains(h.as_bytes()))
+                    };
+                    if blocked {
+                        let _ = msg.tx.send(Err(AbortReason::Permission)).await;
+                    } else {
+                        let _ = msg.tx.send(Ok(())).await;
+                    }
                 }
                 _ => {}
             }
@@ -75,11 +107,12 @@ pub(crate) fn watch_uploads() -> (EventSender, broadcast::Sender<UploadReport>) 
 #[derive(Debug)]
 struct Request {
     report: UploadReport,
-    /// Bytes of blobs already finished in this request.
+    /// Bytes of payload blobs already completed in this request.
     earlier: u64,
     /// Size of the blob being sent, or zero when it is only metadata.
     current_size: u64,
     current_sent: u64,
+    aborted: bool,
 }
 
 impl Request {
@@ -95,13 +128,16 @@ impl Request {
             earlier: 0,
             current_size: 0,
             current_sent: 0,
+            aborted: false,
         }
     }
 
     fn apply(&mut self, update: &RequestUpdate) {
         match update {
             RequestUpdate::Started(started) => {
-                self.earlier = self.earlier.saturating_add(self.current_sent);
+                // Starting the next blob means the prior blob finished streaming completely;
+                // accumulate its full `current_size` rather than the possibly-stale `current_sent`.
+                self.earlier = self.earlier.saturating_add(self.current_size);
                 // In a request for a whole collection the first two blobs are the hash list
                 // and the file names, which are not part of the payload.
                 let payload = self.report.root_only || started.index >= 2;
@@ -115,7 +151,10 @@ impl Request {
                 self.current_sent = self.current_size;
                 self.report.finished = true;
             }
-            RequestUpdate::Aborted(_) => {}
+            RequestUpdate::Aborted(_) => {
+                self.aborted = true;
+                self.report.finished = false;
+            }
         }
         self.report.bytes = self.earlier.saturating_add(self.current_sent);
     }

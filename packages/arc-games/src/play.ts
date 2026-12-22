@@ -13,18 +13,27 @@ const USAGE = `usage: play [dino|snake] [options]
   --stats          print frame rate and CPU use on exit`;
 
 function main(): void {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      seed: { type: "string" },
-      wrap: { type: "boolean", default: false },
-      "data-dir": { type: "string" },
-      ascii: { type: "boolean", default: false },
-      simulate: { type: "boolean", default: false },
-      stats: { type: "boolean", default: false },
-      help: { type: "boolean", default: false },
-    },
-  });
+  let parsed: ReturnType<typeof parseArgs>;
+  try {
+    parsed = parseArgs({
+      allowPositionals: true,
+      options: {
+        seed: { type: "string" },
+        wrap: { type: "boolean", default: false },
+        "data-dir": { type: "string" },
+        ascii: { type: "boolean", default: false },
+        simulate: { type: "boolean", default: false },
+        stats: { type: "boolean", default: false },
+        help: { type: "boolean", default: false },
+      },
+    });
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    console.log(USAGE);
+    process.exitCode = 2;
+    return;
+  }
+  const { values, positionals } = parsed;
   const name = positionals[0] ?? "dino";
   const seed = values.seed === undefined ? Date.now() >>> 0 : Number(values.seed);
   if (values.help || (name !== "dino" && name !== "snake") || !Number.isInteger(seed)) {
@@ -39,11 +48,14 @@ function main(): void {
   }
   void playGame(name, {
     seed,
-    wrap: values.wrap,
-    ascii: values.ascii,
-    simulate: values.simulate,
-    stats: values.stats,
-    dataDir: values["data-dir"] ?? (process.env.ARC_DATA_DIR || path.join(os.homedir(), ".arc")),
+    wrap: Boolean(values.wrap),
+    ascii: Boolean(values.ascii),
+    simulate: Boolean(values.simulate),
+    stats: Boolean(values.stats),
+    dataDir:
+      typeof values["data-dir"] === "string"
+        ? values["data-dir"]
+        : process.env.ARC_DATA_DIR || path.join(os.homedir(), ".arc"),
   });
 }
 

@@ -5,6 +5,8 @@
 //! - `contacts.trust --auto-accept` automatic download & `contacts.revoke` blocking (`G10`, `F05`)
 //! - `daemon.install` / `daemon.uninstall` (`K14`) and `events.replay` (`I06`)
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -13,114 +15,13 @@ use arc_core::traits::Transport;
 use arc_ipc::{
     ContactRevokeParams, ContactRevokeResult, ContactSummary, ContactTrustParams,
     ContactsListResult, DaemonServiceParams, DaemonServiceResult, EventsReplayParams,
-    EventsReplayResult, GetResult, Handshake, HandshakeParams, HistoryResult, IPC_PROTOCOL_VERSION,
-    JSONRPC_VERSION, JsonRpcRequest, LocalIpcStream, MAX_IPC_LINE_BYTES, OfferRespondParams,
-    OffersListResult, PairConfirmParams, PairConfirmResult, PairJoinParams, PairJoinResult,
-    PairStartResult, PairStatusResult, SendParams, SendResult, SendState, WhoamiResult,
-    read_bounded_line, write_json_line,
+    EventsReplayResult, GetResult, HistoryResult, OfferRespondParams, OffersListResult,
+    PairConfirmParams, PairConfirmResult, PairJoinParams, PairJoinResult, PairStartResult,
+    PairStatusResult, SendParams, SendResult, SendState, WhoamiResult,
 };
 use arc_safety::has_quarantine_marker;
-use arc_transport_iroh::{MdnsMode, NetworkMode};
-use arcd::{DaemonConfig, StartedDaemon, start_daemon};
-use serde::de::DeserializeOwned;
+use common::{RpcReader, RpcWriter, connect_and_handshake, rpc_ok, rpc_raw, start_loopback_daemon};
 use tempfile::tempdir;
-use tokio::io::{BufReader, ReadHalf, WriteHalf};
-
-type RpcReader = BufReader<ReadHalf<LocalIpcStream>>;
-type RpcWriter = WriteHalf<LocalIpcStream>;
-
-async fn start_loopback_daemon(dir: &Path, name: &str) -> StartedDaemon {
-    let data_dir = dir.join(name);
-    let ipc_path = if cfg!(windows) {
-        std::path::PathBuf::from(format!(
-            r"\\.\pipe\arc-p4-test-{name}-{}",
-            std::process::id()
-        ))
-    } else {
-        dir.join(format!("{name}.sock"))
-    };
-    let cfg = DaemonConfig {
-        mode: NetworkMode::LanOnly,
-        data_dir: Some(data_dir),
-        ipc_path: Some(ipc_path),
-        mdns: MdnsMode::Off,
-        loopback_only: true,
-        ..DaemonConfig::default()
-    };
-    start_daemon(cfg).await.expect("start_daemon failed")
-}
-
-async fn connect_and_handshake(ipc_path: &Path) -> (RpcReader, RpcWriter) {
-    let stream = LocalIpcStream::connect(ipc_path)
-        .await
-        .expect("connect ipc");
-    let (read_half, mut write_half) = tokio::io::split(stream);
-    let mut reader = BufReader::new(read_half);
-    let (_hs, _): (Handshake, _) = rpc_ok(
-        &mut write_half,
-        &mut reader,
-        1,
-        "handshake",
-        Some(
-            serde_json::to_value(HandshakeParams {
-                client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                protocol_version: IPC_PROTOCOL_VERSION,
-            })
-            .unwrap(),
-        ),
-    )
-    .await;
-    (reader, write_half)
-}
-
-async fn rpc_raw(
-    writer: &mut RpcWriter,
-    reader: &mut RpcReader,
-    id: i64,
-    method: &str,
-    params: Option<serde_json::Value>,
-) -> (serde_json::Value, Vec<serde_json::Value>) {
-    let req = JsonRpcRequest {
-        jsonrpc: JSONRPC_VERSION.to_owned(),
-        id: arc_ipc::JsonRpcId::Number(id),
-        method: method.to_owned(),
-        params,
-    };
-    write_json_line(writer, &req).await.unwrap();
-
-    let mut notifications = Vec::new();
-    loop {
-        let line = tokio::time::timeout(
-            Duration::from_secs(20),
-            read_bounded_line(reader, MAX_IPC_LINE_BYTES),
-        )
-        .await
-        .expect("ipc response timeout")
-        .unwrap()
-        .expect("unexpected eof");
-        let val: serde_json::Value = serde_json::from_str(&line).unwrap();
-        if val.get("id").and_then(serde_json::Value::as_i64) == Some(id) {
-            return (val, notifications);
-        }
-        notifications.push(val);
-    }
-}
-
-async fn rpc_ok<T: DeserializeOwned>(
-    writer: &mut RpcWriter,
-    reader: &mut RpcReader,
-    id: i64,
-    method: &str,
-    params: Option<serde_json::Value>,
-) -> (T, Vec<serde_json::Value>) {
-    let (val, notifs) = rpc_raw(writer, reader, id, method, params).await;
-    assert!(
-        val.get("error").is_none(),
-        "unexpected rpc error for {method}: {val}"
-    );
-    let parsed = serde_json::from_value(val["result"].clone()).unwrap();
-    (parsed, notifs)
-}
 
 async fn verify_cpace_pairing(
     a_r: &mut RpcReader,

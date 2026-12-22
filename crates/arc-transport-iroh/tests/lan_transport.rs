@@ -57,7 +57,7 @@ async fn e01_lan_only_ticket_transfer_doctor_and_clean_shutdown() {
 
     recv_transport.add_peer_addr(sender_transport.endpoint_addr());
 
-    let checks = sender_transport.doctor_probe().await.unwrap();
+    let checks = Transport::doctor_probe(&sender_transport).await.unwrap();
     assert!(
         checks
             .iter()

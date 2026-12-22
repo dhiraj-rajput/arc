@@ -1,6 +1,8 @@
 //! Transport configuration: congestion control, network and mDNS modes, QUIC windows.
 
-use super::{Duration, PathBuf};
+use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// Default QUIC per-stream receive window (`32 MiB`, ADR 0001 / ADR 0005).
 pub const STREAM_RWND_32_MIB: u32 = 32 * 1024 * 1024;
@@ -12,10 +14,10 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// QUIC congestion control algorithm selection (ADR 0001 / ADR 0005).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CongestionControllerKind {
-    /// CUBIC congestion control (`noq_proto::congestion::CubicConfig`, ADR 0005 default).
+    /// CUBIC congestion control (`noq_proto::congestion::CubicConfig`, default for clean LAN).
     #[default]
     Cubic,
-    /// `BBRv3` congestion control (`noq_proto::congestion::Bbr3Config`).
+    /// `BBRv3` congestion control (`noq_proto::congestion::Bbr3Config`, default for hybrid/WAN & relay).
     Bbr,
 }
 
@@ -41,8 +43,8 @@ pub enum MdnsMode {
     Advertise,
 }
 
-/// Configuration for [`IrohTransport`].
-#[derive(Debug, Clone)]
+/// Configuration for [`crate::IrohTransport`].
+#[derive(Clone)]
 pub struct IrohConfig {
     /// Directory under which `blobs-send` and `blobs-recv` `FsStore` instances are persisted.
     pub data_dir: PathBuf,
@@ -52,21 +54,21 @@ pub struct IrohConfig {
     pub mdns: MdnsMode,
     /// Optional custom relay server URLs (`RelayMode::Custom`); empty uses default N0 relays.
     pub relay_urls: Vec<String>,
-    /// How long a download may take to connect to its peer (`E05`, `E20`).
+    /// How long a download or control dial may take to connect to its peer (`E05`, `E20`).
     pub connect_timeout: Duration,
     /// When `true`, binds only `127.0.0.1:0` (ignored in `ForceRelay`, useful for loopback tests).
     pub loopback_only: bool,
     /// When `true`, applies tuned stream receive and connection send QUIC windows.
     pub tuned_quic_windows: bool,
-    /// QUIC congestion controller (`Cubic` default, `Bbr` optional).
+    /// QUIC congestion controller (`Bbr` default for `Hybrid`/`ForceRelay` WAN, `Cubic` for `LanOnly`).
     pub congestion_controller: CongestionControllerKind,
     /// QUIC stream receive window in bytes when `tuned_quic_windows` is enabled (`32 MiB` default).
     pub stream_receive_window: u32,
     /// QUIC connection send window in bytes when `tuned_quic_windows` is enabled (`64 MiB` default).
     pub send_window: u64,
-    /// Optional 32-byte Ed25519 secret key binding a persistent `EndpointId` (e.g., per-device identity key).
+    /// Optional 32-byte Ed25519 secret key binding a persistent `EndpointId` (redacted in `Debug`).
     pub secret_key: Option<[u8; 32]>,
-    /// Access token sent to the custom relays in `relay_urls` (never to the public relays).
+    /// Access token sent to the custom relays in `relay_urls` (redacted in `Debug`).
     pub relay_token: Option<String>,
     /// Also list the public n0 relays after the custom ones, so a custom relay that is down
     /// or far away does not cut a peer off. Ignored when `relay_urls` is empty.
@@ -76,6 +78,33 @@ pub struct IrohConfig {
     pub port: Option<u16>,
 }
 
+impl fmt::Debug for IrohConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IrohConfig")
+            .field("data_dir", &self.data_dir)
+            .field("mode", &self.mode)
+            .field("mdns", &self.mdns)
+            .field("relay_urls", &self.relay_urls)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("loopback_only", &self.loopback_only)
+            .field("tuned_quic_windows", &self.tuned_quic_windows)
+            .field("congestion_controller", &self.congestion_controller)
+            .field("stream_receive_window", &self.stream_receive_window)
+            .field("send_window", &self.send_window)
+            .field(
+                "secret_key",
+                &self.secret_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "relay_token",
+                &self.relay_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("public_relay_fallback", &self.public_relay_fallback)
+            .field("port", &self.port)
+            .finish()
+    }
+}
+
 impl Default for IrohConfig {
     fn default() -> Self {
         Self::hybrid(".arc")
@@ -83,7 +112,7 @@ impl Default for IrohConfig {
 }
 
 impl IrohConfig {
-    /// Creates an offline-first `--lan-only` configuration rooted at `data_dir`.
+    /// Creates an offline-first `--lan-only` configuration rooted at `data_dir` (CUBIC default).
     #[must_use]
     pub fn lan_only(data_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -104,7 +133,7 @@ impl IrohConfig {
         }
     }
 
-    /// Creates a hybrid (mDNS + N0/custom relay/DNS) configuration rooted at `data_dir`.
+    /// Creates a hybrid (mDNS + N0/custom relay/DNS) configuration rooted at `data_dir` (`BBRv3` default).
     #[must_use]
     pub fn hybrid(data_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -115,7 +144,7 @@ impl IrohConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             loopback_only: false,
             tuned_quic_windows: true,
-            congestion_controller: CongestionControllerKind::Cubic,
+            congestion_controller: CongestionControllerKind::Bbr,
             stream_receive_window: STREAM_RWND_32_MIB,
             send_window: SEND_WND_64_MIB,
             secret_key: None,
@@ -125,7 +154,7 @@ impl IrohConfig {
         }
     }
 
-    /// Creates a relay-only `--force-relay` configuration rooted at `data_dir` (`E21`).
+    /// Creates a relay-only `--force-relay` configuration rooted at `data_dir` (`E21`, `BBRv3` default).
     #[must_use]
     pub fn force_relay(data_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -136,7 +165,7 @@ impl IrohConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             loopback_only: false,
             tuned_quic_windows: true,
-            congestion_controller: CongestionControllerKind::Cubic,
+            congestion_controller: CongestionControllerKind::Bbr,
             stream_receive_window: STREAM_RWND_32_MIB,
             send_window: SEND_WND_64_MIB,
             secret_key: None,

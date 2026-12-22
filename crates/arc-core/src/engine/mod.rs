@@ -1,19 +1,24 @@
-//! `ArcEngine` coordinating state transitions, `arc-proto`, `arc-safety`, `arc-storage`, `Transport`, `DataPlane`, `Clock`, `Fs`, and `EventSink`.
+//! `ArcEngine` coordinating state transitions, `arc-proto`, `arc-safety`, `arc-storage`,
+//! `Transport`, `DataPlane`, `Clock`, `Fs`, and `EventSink`.
 
 mod control;
+mod dedup;
 mod fetch;
+mod finalize;
+mod in_flight;
+mod lifecycle;
 mod offers;
 mod outcome;
 mod resume;
 mod send;
 mod tracked;
 mod upload;
+mod util;
+mod verify;
 
-use tracked::{
-    EngineState, FetchMeta, InFlightError, InFlightGuard, InFlightOutcome, TrackedTransfer,
-    TransferLifecycle, await_in_flight,
-};
-mod lifecycle;
+use std::sync::{Arc, Mutex};
+
+use arc_storage::ArcStore;
 
 use crate::error::CoreError;
 use crate::state::{
@@ -24,24 +29,12 @@ use crate::traits::{
     Clock, CoreEvent, DataPlane, EndpointId, EventSink, FetchResult, Fs, OfferId, ProbeCheck,
     RootHash, Transport,
 };
-use arc_proto::{
-    MAX_NOTE_BYTES, MAX_TOP_NAMES, OfferReplyKind, OfferSummary, Ticket, WireMessage,
-    check_protocol_version,
-};
-use arc_safety::{
-    FileFingerprint, ScannedFile, copy_or_reflink, resolve_collision, sanitize_component,
-    sanitize_display, sanitize_rel_path, snapshot_file, verify_unchanged,
-};
-use arc_storage::{ArcStore, HistoryFile, HistoryRecord, HistoryStatus};
-use std::fs::File;
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use tokio::sync::watch;
+use tracked::{EngineState, TrackedTransfer, TransferLifecycle};
 
 pub use outcome::{GetOutcome, OfferAction, SendOutcome, SendOutcomeState, VerifyOutcome};
 pub use resume::InterruptedDownload;
 pub use upload::UploadReport;
+pub use util::parse_endpoint_id;
 
 /// Maximum display width applied to remote untrusted strings in events/logs.
 pub const DISPLAY_WIDTH_CAP: usize = 128;
@@ -174,7 +167,11 @@ where
         let now = self.clock.now_unix();
         let expired = {
             let mut guard = self.lock_state();
-            guard.offers.sweep_expired(now)
+            let expired = guard.offers.sweep_expired(now);
+            for id in &expired {
+                guard.lan_only_offers.remove(id);
+            }
+            expired
         };
         for id in &expired {
             self.forget_pending_offer(id);
@@ -209,6 +206,7 @@ where
                     .transition(&oid, OfferState::Cancelled, now)
                     .is_ok()
                 {
+                    guard.lan_only_offers.remove(&oid);
                     let tid = encode_hex(&oid);
                     if let Some(entry) = guard.transfers.get_mut(&tid) {
                         entry.mark_cancelled();
@@ -235,36 +233,4 @@ where
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-}
-
-fn hash_file_blake3(path: &Path) -> Result<([u8; 32], u64), CoreError> {
-    let mut file = File::open(path).map_err(arc_safety::SafetyError::from)?;
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; 65_536];
-    let mut total = 0u64;
-    loop {
-        let n = file.read(&mut buf).map_err(arc_safety::SafetyError::from)?;
-        if n == 0 {
-            break;
-        }
-        let slice = buf.get(..n).unwrap_or(&[]);
-        hasher.update(slice);
-        let n_u64 = u64::try_from(n).unwrap_or(u64::MAX);
-        total = total.saturating_add(n_u64);
-    }
-    Ok((*hasher.finalize().as_bytes(), total))
-}
-
-/// Parses a 64-character hex string into a 32-byte [`EndpointId`].
-pub fn parse_endpoint_id(hex: &str) -> Result<EndpointId, CoreError> {
-    crate::state::decode_hex(hex.trim())
-        .ok_or_else(|| CoreError::InvalidEndpointId("expected 64 hex chars".to_owned()))
-}
-
-fn sanitize_note(raw: &str) -> String {
-    let mut s = sanitize_display(raw, MAX_NOTE_BYTES);
-    while s.len() > MAX_NOTE_BYTES {
-        s.pop();
-    }
-    s
 }

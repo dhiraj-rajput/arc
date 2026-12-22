@@ -8,6 +8,7 @@ pub mod ignore;
 pub mod path;
 pub mod quarantine;
 mod space;
+mod staging;
 pub mod terminal;
 
 pub use disk::{

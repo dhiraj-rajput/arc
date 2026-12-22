@@ -59,6 +59,7 @@ skip = [
     { name = "windows-strings", version = "=0.5.1" },
     { name = "windows-sys", version = "=0.45.0" },     # jni 0.21 -> netdev 0.48
     { name = "windows-sys", version = "=0.52.0" },     # ring 0.17 -> rustls 0.23
+    { name = "windows-sys", version = "=0.59.0" },     # fs4 0.13 -> arc-safety
     { name = "windows-sys", version = "=0.61.2" },     # polling 3.12 (zbus 5.19) pulls 0.101.0
     { name = "windows-targets", version = "=0.42.2" },
     { name = "windows_aarch64_gnullvm", version = "=0.42.2" },

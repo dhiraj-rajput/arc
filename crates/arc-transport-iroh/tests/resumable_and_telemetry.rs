@@ -115,11 +115,16 @@ async fn adr0005_bbr_quic_windows_multifile_bounded_staging_and_hash_cache() {
         assert_eq!(info.route, "direct · LAN");
     }
 
-    // Default IrohConfig remains backwards-compatible.
+    // Hybrid and ForceRelay default to BBRv3 for WAN high-BDP performance; LanOnly stays CUBIC.
     let def_cfg = IrohConfig::default();
     assert_eq!(def_cfg.mode, NetworkMode::Hybrid);
+    assert_eq!(def_cfg.congestion_controller, CongestionControllerKind::Bbr);
     assert_eq!(
-        def_cfg.congestion_controller,
+        IrohConfig::force_relay(tmp.path().join("fr")).congestion_controller,
+        CongestionControllerKind::Bbr
+    );
+    assert_eq!(
+        IrohConfig::lan_only(tmp.path().join("lo")).congestion_controller,
         CongestionControllerKind::Cubic
     );
 
@@ -253,4 +258,75 @@ async fn d05_d18_corrupt_partial_recovery_and_local_dedup() {
     );
 
     receiver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn selective_offer_empty_dirs_and_revoke_share() {
+    let tmp = TempDir::new().unwrap();
+    let sender_data = tmp.path().join("sender-data");
+    let recv_data = tmp.path().join("recv-data");
+    let src_dir = tmp.path().join("bundle");
+    let empty_sub = src_dir.join("empty-sub");
+    let out_dir = tmp.path().join("out");
+    fs::create_dir_all(&empty_sub).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+
+    fs::write(src_dir.join("only.txt"), b"hello with empty dir").unwrap();
+
+    let mut s_cfg = IrohConfig::lan_only(&sender_data);
+    s_cfg.loopback_only = true;
+    s_cfg.mdns = MdnsMode::Off;
+    let mut r_cfg = IrohConfig::lan_only(&recv_data);
+    r_cfg.loopback_only = true;
+    r_cfg.mdns = MdnsMode::Off;
+
+    let sender = IrohTransport::bind(s_cfg).await.unwrap();
+    let receiver = IrohTransport::bind(r_cfg).await.unwrap();
+    receiver.add_peer_addr(sender.endpoint_addr());
+
+    // Single file + empty subdir must preserve the empty directory via Collection encoding.
+    let scanned = scan_sender_path(&src_dir).unwrap();
+    let share = sender.send_file(scanned, true).await.unwrap();
+    let ticket = Ticket {
+        endpoint_id: sender.endpoint_id(),
+        root_hash: share.root_hash,
+        file_name: "bundle".to_owned(),
+        total_bytes: share.total_bytes,
+        expires_at_unix: u64::MAX,
+    };
+    let got = receiver
+        .fetch_by_ticket(ticket, out_dir.clone(), &|_| {})
+        .await
+        .unwrap();
+    assert_eq!(got.files_received, 1);
+    assert!(out_dir.join("only.txt").is_file());
+    assert!(out_dir.join("empty-sub").is_dir());
+
+    // Empty selection on an offer returns immediately with 0 files.
+    let empty_offer = arc_proto::OfferSummary {
+        offer_id: [1u8; 16],
+        root_hash: share.root_hash,
+        file_count: 1,
+        total_bytes: share.total_bytes,
+        top_names: vec!["only.txt".to_owned()],
+        note: None,
+        expires_at_unix: u64::MAX,
+    };
+    let empty_res = receiver
+        .fetch_offer(
+            sender.endpoint_id(),
+            empty_offer,
+            Some(Vec::new()),
+            out_dir.clone(),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_res.files_received, 0);
+
+    // Revoking a staged share removes its sender tags cleanly.
+    sender.revoke_share(share.root_hash).await.unwrap();
+
+    receiver.shutdown().await.unwrap();
+    sender.shutdown().await.unwrap();
 }

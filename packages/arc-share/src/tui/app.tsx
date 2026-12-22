@@ -1,6 +1,7 @@
 import { Box, Text, useApp, useInput } from "ink";
 import { type ComponentType, useCallback, useState } from "react";
-import type { IpcConnectionLike } from "../runtime.js";
+import type { GameName } from "../games.js";
+import { type IpcConnectionLike, isTransferTerminal } from "../runtime.js";
 import { useDaemon } from "./daemon-state.js";
 import { ContactsScreen } from "./screens/contacts.js";
 import { DoctorScreen } from "./screens/doctor.js";
@@ -12,6 +13,7 @@ import { SettingsScreen } from "./screens/settings.js";
 import { ShareScreen } from "./screens/share.js";
 import { TransfersScreen } from "./screens/transfers.js";
 import type { ScreenProps } from "./types.js";
+import { clean } from "./widgets.js";
 
 interface ScreenDef {
   key: string;
@@ -26,7 +28,7 @@ const SCREENS: readonly ScreenDef[] = [
   {
     key: "3",
     title: "Transfers",
-    hint: "p pause/resume · x cancel · g play while you wait",
+    hint: "p pause/resume · x cancel · g dino · s snake",
     Component: TransfersScreen,
   },
   {
@@ -42,29 +44,38 @@ const SCREENS: readonly ScreenDef[] = [
   { key: "9", title: "Settings", hint: "Space change", Component: SettingsScreen },
 ];
 
-const SHARE = SCREENS.findIndex((screen) => screen.title === "Share");
+const SHARE_INDEX = SCREENS.findIndex((screen) => screen.title === "Share");
+export const TRANSFERS_INDEX = SCREENS.findIndex((screen) => screen.title === "Transfers");
 
 export function App(props: {
   conn: IpcConnectionLike;
   version: string;
   sharePaths?: string[];
-  onGame?: () => void;
+  initialScreen?: number;
+  reconnect?: () => Promise<IpcConnectionLike>;
+  onGame?: (game: GameName) => void;
 }) {
   const { exit } = useApp();
-  const { snapshot, refresh } = useDaemon(props.conn);
-  const sharePaths = props.sharePaths ?? [];
-  const [index, setIndex] = useState(sharePaths.length > 0 ? SHARE : 0);
+  const { snapshot, conn, refresh } = useDaemon(props.conn, 2_000, props.reconnect);
+  const [stagedPaths, setStagedPaths] = useState<string[]>(() => props.sharePaths ?? []);
+  const [index, setIndex] = useState(
+    props.initialScreen ?? (stagedPaths.length > 0 ? SHARE_INDEX : 0),
+  );
   const [message, setMessage] = useState("");
   const [capturing, setCapturing] = useState(false);
   const { onGame } = props;
-  const playGame = useCallback(() => {
-    if (onGame) {
-      onGame();
-      exit();
-    }
-  }, [onGame, exit]);
+  const playGame = useCallback(
+    (game: GameName = "dino") => {
+      if (onGame) {
+        onGame(game);
+        exit();
+      }
+    },
+    [onGame, exit],
+  );
   const say = useCallback((text: string) => setMessage(text), []);
   const setCapture = useCallback((on: boolean) => setCapturing(on), []);
+  const consumeSharePaths = useCallback(() => setStagedPaths([]), []);
 
   const go = (next: number) => {
     setIndex(next);
@@ -93,9 +104,7 @@ export function App(props: {
     { isActive: !capturing },
   );
 
-  const running = snapshot.transfers.filter(
-    (t) => !["complete", "failed", "cancelled"].includes(t.state),
-  ).length;
+  const running = snapshot.transfers.filter((t) => !isTransferTerminal(t.state)).length;
   const current = SCREENS[index];
   const hint = [current?.hint, capturing ? "Esc back" : "Tab screens · q quit"]
     .filter(Boolean)
@@ -125,24 +134,24 @@ export function App(props: {
           );
         })}
       </Box>
-      {snapshot.error ? <Text color="red">Daemon: {snapshot.error}</Text> : null}
+      {snapshot.error ? <Text color="red">Daemon: {clean(snapshot.error)}</Text> : null}
       {SCREENS.map((screen, i) =>
         i === index ? (
           <screen.Component
             key={screen.key}
             snapshot={snapshot}
-            conn={props.conn}
-            active
+            conn={conn}
             say={say}
             refresh={refresh}
             setCapture={setCapture}
-            sharePaths={sharePaths}
+            sharePaths={stagedPaths}
+            consumeSharePaths={consumeSharePaths}
             playGame={playGame}
           />
         ) : null,
       )}
       <Box marginTop={1} flexDirection="column">
-        {message ? <Text color="yellow">{message}</Text> : null}
+        {message ? <Text color="yellow">{clean(message)}</Text> : null}
         <Text dimColor>{hint}</Text>
       </Box>
     </Box>

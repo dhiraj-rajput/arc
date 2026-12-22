@@ -1,9 +1,10 @@
 import { resolveDaemonBinary } from "../binary.js";
+import { isDaemonNotRunning } from "../daemon-control.js";
 import { sanitizeTerminalText } from "../escape.js";
 import type { DoctorCheck, DoctorParams, DoctorResult } from "../ipc-types.js";
 import { colorize, writeNdjson } from "../output.js";
-import { EXIT_CODES, type ExitCode } from "../runtime.js";
-import type { Invocation } from "./context.js";
+import { EXIT_CODES, type ExitCode, errMessage } from "../runtime.js";
+import { type Invocation, withProbe } from "./context.js";
 
 /** `arc doctor`: local checks plus the daemon's own. */
 export async function runDoctorCommand(run: Invocation): Promise<ExitCode> {
@@ -27,7 +28,7 @@ export async function runDoctorCommand(run: Invocation): Promise<ExitCode> {
     checks.push({
       name: "daemon_binary",
       status: "warn",
-      detail: err instanceof Error ? err.message : String(err),
+      detail: errMessage(err),
     });
   }
 
@@ -38,22 +39,29 @@ export async function runDoctorCommand(run: Invocation): Promise<ExitCode> {
   });
 
   try {
-    const client = await run.probe();
-    await client.handshake(version);
-    const doctorParams: DoctorParams | undefined =
-      typeof values.peer === "string" ? { peer: values.peer } : undefined;
-    const daemonDoctor =
-      doctorParams !== undefined
-        ? await client.call<DoctorResult, DoctorParams>("doctor", doctorParams)
-        : await client.call<DoctorResult>("doctor");
-    checks.push(...daemonDoctor.checks);
-    client.close();
-  } catch {
-    checks.push({
-      name: "daemon_ipc",
-      status: "warn",
-      detail: "Daemon not running (will auto-start on send/get/recv)",
+    const daemonDoctor = await withProbe(run, async (client) => {
+      await client.handshake(version);
+      const doctorParams: DoctorParams | undefined =
+        typeof values.peer === "string" ? { peer: values.peer } : undefined;
+      return doctorParams !== undefined
+        ? client.call<DoctorResult, DoctorParams>("doctor", doctorParams)
+        : client.call<DoctorResult>("doctor");
     });
+    checks.push(...daemonDoctor.checks);
+  } catch (err) {
+    if (isDaemonNotRunning(err)) {
+      checks.push({
+        name: "daemon_ipc",
+        status: "warn",
+        detail: "Daemon not running (will auto-start on send/get/recv)",
+      });
+    } else {
+      checks.push({
+        name: "daemon_ipc",
+        status: "fail",
+        detail: `Daemon RPC failed: ${errMessage(err)}`,
+      });
+    }
   }
 
   const ok = checks.every((c) => c.status !== "fail");

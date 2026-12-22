@@ -1,17 +1,12 @@
-import { Box, Text, useInput, useStdout } from "ink";
-import { useEffect, useState } from "react";
-import { renderUnicodeCompact } from "uqr";
-import { formatEta } from "../../format.js";
-import type {
-  PairConfirmResult,
-  PairJoinResult,
-  PairStartResult,
-  PairStatusResult,
-} from "../../generated/ipc.js";
-import { NO_TIMEOUT } from "../../runtime.js";
-import { useTextInput } from "../text-input.js";
+import { Box, Text, useInput } from "ink";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { PairJoinResult, PairStartResult } from "../../ipc-types.js";
+import { errMessage, NO_TIMEOUT } from "../../runtime.js";
 import type { ScreenProps } from "../types.js";
 import { clean } from "../widgets.js";
+import { HostView } from "./pair/host-view.js";
+import { JoinView } from "./pair/join-view.js";
+import { ConfirmingView, SasConfirmView } from "./pair/sas-confirm.js";
 
 type Stage =
   | { kind: "menu" }
@@ -20,37 +15,64 @@ type Stage =
   | { kind: "peer"; code: string }
   | { kind: "joining" }
   | { kind: "words"; sessionId: string; peer: string; words: string[] }
+  | { kind: "confirming"; sessionId: string; accept: boolean }
   | { kind: "done"; text: string };
 
-const POLL_MS = 1_000;
-const isDigit = (c: string) => c >= "0" && c <= "9";
-const isHex = (c: string) => /[0-9a-fA-F]/.test(c);
-
-function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 export function PairScreen(props: ScreenProps) {
-  const { conn, active, say, refresh, setCapture } = props;
+  const { conn, say, refresh, setCapture } = props;
   const [stage, setStage] = useState<Stage>({ kind: "menu" });
-  const typing = stage.kind === "code" || stage.kind === "peer";
-  const { stdout } = useStdout();
-  const tall = (stdout.rows ?? 24) >= 34;
+  const mounted = useRef(true);
 
   useEffect(() => {
-    setCapture(active && typing);
-    return () => setCapture(false);
-  }, [active, typing, setCapture]);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
-  const fail = (what: string, err: unknown) => {
-    say(`${what} failed: ${message(err)}`);
+  const fail = useCallback(
+    (what: string, err: unknown) => {
+      if (!mounted.current) {
+        return;
+      }
+      say(`${what} failed: ${errMessage(err)}`);
+      setStage({ kind: "menu" });
+    },
+    [say],
+  );
+
+  const onDone = useCallback(
+    (text: string, paired: boolean) => {
+      if (!mounted.current) {
+        return;
+      }
+      setStage({ kind: "done", text });
+      if (paired) {
+        refresh();
+      }
+    },
+    [refresh],
+  );
+
+  const onHostStatus = useCallback((status: string, peer: string | undefined) => {
+    setStage((prev) => (prev.kind === "host" ? { ...prev, status, peer } : prev));
+  }, []);
+
+  const onHostWords = useCallback((sessionId: string, peer: string, words: string[]) => {
+    setStage({ kind: "words", sessionId, peer, words });
+  }, []);
+
+  const onHostCancel = useCallback(() => {
+    say("Pairing cancelled.");
     setStage({ kind: "menu" });
-  };
+  }, [say]);
 
   const startHosting = async () => {
     try {
       const start = await conn.call<PairStartResult>("pair.start", {});
-      setStage({ kind: "host", start, status: "waiting", peer: undefined });
+      if (mounted.current) {
+        setStage({ kind: "host", start, status: "waiting", peer: undefined });
+      }
     } catch (err) {
       fail("pair.start", err);
     }
@@ -64,9 +86,11 @@ export function PairScreen(props: ScreenProps) {
         { code, peerEndpointId },
         NO_TIMEOUT,
       );
+      if (!mounted.current) {
+        return;
+      }
       if (res.status === "paired") {
-        setStage({ kind: "done", text: `Paired with ${clean(res.peerHandle)}.` });
-        refresh();
+        onDone(`Paired with ${clean(res.peerHandle)}.`, true);
       } else {
         setStage({
           kind: "words",
@@ -80,110 +104,19 @@ export function PairScreen(props: ScreenProps) {
     }
   };
 
-  const confirm = async (sessionId: string, accept: boolean) => {
-    try {
-      const res = await conn.call<PairConfirmResult>("pair.confirm", { sessionId, accept });
-      setStage({
-        kind: "done",
-        text: res.saved
-          ? `Paired with ${clean(res.peerHandle, "the other device")}.`
-          : "Pairing stopped. No contact was saved.",
-      });
-      refresh();
-    } catch (err) {
-      fail("pair.confirm", err);
-    }
-  };
-
-  // The host shows a code and then waits; the daemon says when someone has joined.
-  const hosting = stage.kind === "host";
-  useEffect(() => {
-    if (!hosting) {
-      return;
-    }
-    let stopped = false;
-    const timer = setInterval(async () => {
-      try {
-        const res = await conn.call<PairStatusResult>("pair.status");
-        if (stopped) {
-          return;
-        }
-        if (res.status === "awaiting_sas" && res.sessionId) {
-          setStage({
-            kind: "words",
-            sessionId: res.sessionId,
-            peer: res.peerHandle ?? "the other device",
-            words: res.sasWords,
-          });
-        } else if (res.status === "paired") {
-          setStage({
-            kind: "done",
-            text: `Paired with ${clean(res.peerHandle, "the other device")}.`,
-          });
-          refresh();
-        } else if (res.status === "idle") {
-          setStage({ kind: "done", text: "The pairing code expired." });
-        } else {
-          setStage((prev) =>
-            prev.kind === "host" ? { ...prev, status: res.status, peer: res.peerHandle } : prev,
-          );
-        }
-      } catch {
-        // The next tick tries again; the daemon connection is reported on every screen.
-      }
-    }, POLL_MS);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-  }, [hosting, conn, refresh]);
-
-  const code = useTextInput({
-    active: active && stage.kind === "code",
-    accept: isDigit,
-    onCancel: () => setStage({ kind: "menu" }),
-    onSubmit: (value) => {
-      if (value.length === 6) {
-        setStage({ kind: "peer", code: value });
-      } else {
-        say("The code has 6 digits.");
-      }
-    },
-  });
-  const peer = useTextInput({
-    active: active && stage.kind === "peer",
-    accept: isHex,
-    onCancel: () => setStage({ kind: "code" }),
-    onSubmit: (value) => {
-      if (stage.kind === "peer" && value.length === 64) {
-        void join(stage.code, value.toLowerCase());
-      } else {
-        say("The device ID has 64 characters (0-9, a-f).");
-      }
-    },
-  });
-
   useInput(
-    (input, key) => {
+    (input) => {
       if (stage.kind === "menu") {
         if (input === "h") {
           void startHosting();
         } else if (input === "j") {
           setStage({ kind: "code" });
         }
-      } else if (stage.kind === "host" && key.escape) {
-        setStage({ kind: "menu" });
-      } else if (stage.kind === "words") {
-        if (input === "y") {
-          void confirm(stage.sessionId, true);
-        } else if (input === "n") {
-          void confirm(stage.sessionId, false);
-        }
       } else if (stage.kind === "done") {
         setStage({ kind: "menu" });
       }
     },
-    { isActive: active },
+    { isActive: stage.kind === "menu" || stage.kind === "done" },
   );
 
   switch (stage.kind) {
@@ -198,61 +131,54 @@ export function PairScreen(props: ScreenProps) {
           </Text>
         </Box>
       );
-    case "host": {
-      const left = Math.max(0, stage.start.expiresAtUnix - Math.floor(Date.now() / 1000));
+    case "host":
       return (
-        <Box flexDirection="column">
-          <Text>
-            Code{" "}
-            <Text bold color="cyan">
-              {clean(stage.start.code)}
-            </Text>{" "}
-            <Text dimColor>expires in {formatEta(left)}</Text>
-          </Text>
-          <Text>Device ID</Text>
-          <Text dimColor>{clean(stage.start.endpointId)}</Text>
-          <Text dimColor>Give the other person both. They enter them under “Enter a code”.</Text>
-          {tall ? (
-            <Box flexDirection="column" marginTop={1}>
-              <Text dimColor>Or scan with a device that reads arc pairing links:</Text>
-              <Text>{renderUnicodeCompact(stage.start.uri, { border: 1 })}</Text>
-            </Box>
-          ) : null}
-          <Text>
-            {stage.status === "awaiting_peer"
-              ? `${clean(stage.peer, "Someone")} is connecting…`
-              : "Waiting for the other device…"}
-          </Text>
-        </Box>
+        <HostView
+          conn={conn}
+          start={stage.start}
+          status={stage.status}
+          peer={stage.peer}
+          onStatus={onHostStatus}
+          onWords={onHostWords}
+          onDone={onDone}
+          onCancel={onHostCancel}
+        />
       );
-    }
     case "code":
-      return (
-        <Box flexDirection="column">
-          <Text>Pairing code (6 digits): {code}▏</Text>
-          <Text dimColor>Enter to continue · Esc to go back</Text>
-        </Box>
-      );
     case "peer":
       return (
-        <Box flexDirection="column">
-          <Text>Code {stage.code}</Text>
-          <Text>Their device ID: {peer}▏</Text>
-          <Text dimColor>Paste the 64 characters · Enter to pair · Esc to go back</Text>
-        </Box>
+        <JoinView
+          step={stage}
+          setCapture={setCapture}
+          say={say}
+          onCancel={() => setStage({ kind: "menu" })}
+          onCode={(code) => setStage({ kind: "peer", code })}
+          onBackToCode={() => setStage({ kind: "code" })}
+          onJoin={(code, peerEndpointId) => void join(code, peerEndpointId)}
+        />
       );
     case "joining":
       return <Text>Connecting…</Text>;
     case "words":
       return (
-        <Box flexDirection="column">
-          <Text>Pairing with {clean(stage.peer)}</Text>
-          <Text bold color="cyan">
-            {stage.words.map((word) => clean(word)).join("  ")}
-          </Text>
-          <Text>Do both screens show these words?</Text>
-          <Text dimColor>y yes, pair · n no, stop</Text>
-        </Box>
+        <SasConfirmView
+          peer={stage.peer}
+          words={stage.words}
+          onDecide={(accept) =>
+            setStage({ kind: "confirming", sessionId: stage.sessionId, accept })
+          }
+        />
+      );
+    case "confirming":
+      return (
+        <ConfirmingView
+          conn={conn}
+          sessionId={stage.sessionId}
+          accept={stage.accept}
+          say={say}
+          onDone={onDone}
+          onFail={fail}
+        />
       );
     case "done":
       return (

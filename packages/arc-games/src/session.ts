@@ -2,70 +2,30 @@
  * Host-side rules around a game: fixed timestep, pause and resume, transfer events and
  * overlays (docs/ARC-PLAN.md §8.2). Pure: the host owns clocks, streams and the daemon.
  */
-import { Canvas } from "./canvas.js";
 import { ACTIONS, type Action, type Game, type InputEvent, STEP_MS } from "./game.js";
 import { nextInt, seedRng } from "./rng.js";
+import {
+  type Effect,
+  MAX_CATCH_UP_MS,
+  type PauseReason,
+  RESUME_DELAY_MS,
+  type Session,
+  type SessionEvent,
+  type Update,
+} from "./session-types.js";
 import type { Key } from "./terminal.js";
 
-/** Pause between the last reason clearing and the game moving again. */
-export const RESUME_DELAY_MS = 1500;
-/** Time lost beyond this is dropped, so a stalled client never fast-forwards the game. */
-export const MAX_CATCH_UP_MS = 100;
-
-export type PauseReason =
-  | "user"
-  | "menu"
-  | "confirm-quit"
-  | "offer"
-  | "error"
-  | "too-small"
-  | "hidden";
-
-export type TransferOutcome =
-  | { readonly kind: "complete" }
-  | { readonly kind: "failed"; readonly message: string };
-
-export interface Session<S> {
-  readonly game: Game<S>;
-  readonly seed: number;
-  readonly state: S;
-  readonly pauses: readonly PauseReason[];
-  readonly resumeMs: number;
-  readonly carryMs: number;
-  readonly steps: number;
-  readonly queued: readonly InputEvent[];
-  readonly outcome: TransferOutcome | null;
-  readonly offerText: string;
-  readonly errorText: string;
-  /** Set once this run's score has been reported. */
-  readonly reported: boolean;
-}
-
-export type SessionEvent =
-  | { readonly type: "key"; readonly key: Key; readonly kind?: InputEvent["kind"] }
-  | { readonly type: "resize"; readonly columns: number; readonly rows: number }
-  | { readonly type: "visibility"; readonly hidden: boolean }
-  | { readonly type: "offer"; readonly text: string }
-  | { readonly type: "offer-closed" }
-  | { readonly type: "error"; readonly message: string }
-  | { readonly type: "error-cleared" }
-  | { readonly type: "transfer-complete" }
-  | { readonly type: "transfer-failed"; readonly message: string }
-  | { readonly type: "transfer-retried" };
-
-/** Things only the host can do. */
-export type Effect =
-  | { readonly type: "run-ended"; readonly gameId: string; readonly seed: number; score: number }
-  | { readonly type: "quit-ui" }
-  | { readonly type: "cancel-transfer" }
-  | { readonly type: "retry-transfer" }
-  | { readonly type: "show-summary" }
-  | { readonly type: "leave-game" };
-
-export interface Update<S> {
-  readonly session: Session<S>;
-  readonly effects: readonly Effect[];
-}
+export { createGameCanvas, renderSession } from "./session-overlay.js";
+export {
+  type Effect,
+  MAX_CATCH_UP_MS,
+  type PauseReason,
+  RESUME_DELAY_MS,
+  type Session,
+  type SessionEvent,
+  type TransferOutcome,
+  type Update,
+} from "./session-types.js";
 
 const KEY_ACTIONS: Readonly<Record<string, Action>> = {
   up: "up",
@@ -139,7 +99,12 @@ function restart<S>(session: Session<S>): Update<S> {
   const [seed] = nextInt(seedRng(session.seed), 0x100000000);
   const kept = session.pauses.filter((r) => r !== "menu" && r !== "user");
   return {
-    session: { ...createSession(session.game, seed), pauses: kept },
+    session: {
+      ...createSession(session.game, seed),
+      pauses: kept,
+      offerText: kept.includes("offer") ? session.offerText : "",
+      errorText: kept.includes("error") ? session.errorText : "",
+    },
     effects: ended.effects,
   };
 }
@@ -162,8 +127,11 @@ function handleKey<S>(session: Session<S>, key: Key, kind: InputEvent["kind"]): 
     return key === "escape" ? to(resume(session, "confirm-quit")) : same;
   }
   if (key === "ctrl-c") return to(pause(session, "confirm-quit"));
-  // The offer banner has the focus; the host handles accept, decline and details.
-  if (has("offer")) return same;
+  if (has("offer")) {
+    if (key === "escape" || key === "d") return to(resume(session, "offer"));
+    if (key === "enter") return reportThen(session, { type: "leave-game" });
+    return same;
+  }
 
   if (session.outcome !== null) {
     if (key === "enter") return withEffect(session, { type: "show-summary" });
@@ -217,7 +185,7 @@ export function applyEvent<S>(session: Session<S>, event: SessionEvent): Update<
     case "transfer-complete":
       return report({ ...session, outcome: { kind: "complete" } });
     case "transfer-failed":
-      return to({ ...session, outcome: { kind: "failed", message: event.message } });
+      return report({ ...session, outcome: { kind: "failed", message: event.message } });
     case "transfer-retried": {
       if (session.outcome === null) return to(session);
       const resumeMs = session.pauses.length === 0 && session.steps > 0 ? RESUME_DELAY_MS : 0;
@@ -247,80 +215,4 @@ export function advance<S>(session: Session<S>, elapsedMs: number): Update<S> {
   }
   const next = { ...session, state, queued, steps, carryMs: Math.max(0, budget) };
   return game.status(state) === "running" ? { session: next, effects: [] } : report(next);
-}
-
-interface Panel {
-  readonly title: string;
-  readonly lines: readonly string[];
-}
-
-function panel<S>(session: Session<S>): Panel | null {
-  const has = (reason: PauseReason): boolean => session.pauses.includes(reason);
-  const score = `Score: ${session.game.score(session.state)}`;
-  if (has("confirm-quit")) {
-    const cancel = session.outcome === null ? ["c  Cancel transfer"] : [];
-    return { title: "Leave?", lines: ["q  Quit UI (transfer continues)", ...cancel, "Esc  Back"] };
-  }
-  if (has("offer")) return { title: "Incoming offer", lines: [session.offerText, "Game paused"] };
-  if (session.outcome?.kind === "complete") {
-    return { title: "Transfer complete", lines: [score, "Enter  Back to summary"] };
-  }
-  if (session.outcome?.kind === "failed") {
-    return {
-      title: "Transfer failed",
-      lines: [session.outcome.message, score, "r  Retry   Enter  Summary"],
-    };
-  }
-  if (has("menu")) return { title: "Menu", lines: ["p  Resume", "r  Restart", "q  Leave game"] };
-  if (has("error")) return { title: "Error", lines: [session.errorText, "p  Keep playing"] };
-  if (has("user")) return { title: "Paused", lines: ["p  Resume"] };
-  if (session.pauses.length > 0) return { title: "Paused", lines: [] };
-  const status = session.game.status(session.state);
-  if (status !== "running") {
-    return {
-      title: status === "won" ? "You win!" : "Game over",
-      lines: [score, "Enter  Play again"],
-    };
-  }
-  return session.resumeMs > 0 ? { title: "Get ready", lines: [] } : null;
-}
-
-function drawPanel(canvas: Canvas, { title, lines }: Panel): void {
-  const max = canvas.width - 6;
-  const rows = [title, ...lines].map((row) => [...row].slice(0, max).join(""));
-  const inner = Math.max(...rows.map((row) => [...row].length)) + 2;
-  const left = Math.floor((canvas.width - inner - 2) / 2);
-  const top = Math.max(1, Math.floor((canvas.height - rows.length - 2) / 2));
-  const color = 0xffffff;
-  const edge = "─".repeat(inner);
-  canvas.text(left, top, `┌${edge}┐`, color);
-  rows.forEach((row, i) => {
-    const pad = inner - [...row].length;
-    const before = Math.floor(pad / 2);
-    canvas.text(
-      left,
-      top + 1 + i,
-      `│${" ".repeat(before)}${row}${" ".repeat(pad - before)}│`,
-      color,
-    );
-  });
-  canvas.text(left, top + rows.length + 1, `└${edge}┘`, color);
-}
-
-/** Draws the game, HUD, help line and any overlay. `canvas` must have the game's size. */
-export function renderSession<S>(session: Session<S>, canvas: Canvas, highScore = 0): void {
-  const { game, state } = session;
-  canvas.clear();
-  game.render(state, canvas);
-  const score = game.score(state);
-  canvas.text(1, 0, `${game.title}  ${score}`, 0xffffff);
-  const best = `HI ${Math.max(highScore, score)}`;
-  canvas.text(canvas.width - best.length - 1, 0, best, 0xaaaaaa);
-  canvas.text(1, canvas.height - 1, game.help, 0x777777);
-  const overlay = panel(session);
-  if (overlay) drawPanel(canvas, overlay);
-}
-
-export function createGameCanvas<S>(game: Game<S>): Canvas {
-  return new Canvas(game.width, game.height);
 }

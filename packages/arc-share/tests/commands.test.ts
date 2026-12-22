@@ -72,13 +72,15 @@ describe("arc config", () => {
     });
   });
 
-  it("refuses unknown keys and non-boolean values", async () => {
+  it("refuses unknown keys and non-boolean values before calling config.get and respects --json", async () => {
     expect((await arc(["config", "get", "nope"])).code).toBe(EXIT_CODES.USAGE);
-    const bad = await arc(["config", "set", "ui.show-hidden", "maybe"], {
+    const bad = await arc(["config", "set", "ui.show-hidden", "maybe", "--json"], {
       "config.get": { key: "ui.show-hidden", version: 0 },
     });
     expect(bad.code).toBe(EXIT_CODES.USAGE);
+    expect(bad.calls.some((c) => c.method === "config.get")).toBe(false);
     expect(bad.calls.some((c) => c.method === "config.set")).toBe(false);
+    expect(JSON.parse(bad.out.trim())).toMatchObject({ type: "error", ok: false, exitCode: 2 });
   });
 });
 
@@ -119,13 +121,24 @@ describe("arc completions", () => {
     expect(result.out).toContain("daemon");
   });
 
-  it("needs a known shell", async () => {
+  it("needs a known shell and rejects Object.prototype keys", async () => {
     expect((await arc(["completions", "tcsh"])).code).toBe(EXIT_CODES.USAGE);
+    expect((await arc(["completions", "constructor"])).code).toBe(EXIT_CODES.USAGE);
+    expect((await arc(["completions", "toString"])).code).toBe(EXIT_CODES.USAGE);
+    expect((await arc(["completions", "__proto__"])).code).toBe(EXIT_CODES.USAGE);
   });
 
-  it("lists contact handles for the shell scripts", async () => {
+  it("includes arcsend alias and tui subcommand", async () => {
+    for (const shell of ["bash", "zsh", "fish", "powershell"]) {
+      const result = await arc(["completions", shell]);
+      expect(result.out).toContain("arcsend");
+      expect(result.out).toContain("tui");
+    }
+  });
+
+  it("lists sanitized contact handles for the shell scripts", async () => {
     const result = await arc(["__complete", "contacts"], {
-      "contacts.list": { contacts: [{ handle: "@maya-4F2A" }] },
+      "contacts.list": { contacts: [{ handle: "@maya-4F2A\x1b[31m" }] },
     });
     expect(result.out).toBe("@maya-4F2A\n");
   });
@@ -135,22 +148,61 @@ describe("arc daemon logs", () => {
   it("prints the last lines of the log the daemon wrote", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "arc-logs-"));
     const endpoint = path.join(dir, "sock");
-    const file = daemonLogPath(endpoint);
+    const env = { ARC_IPC_PATH: endpoint, ARC_DATA_DIR: dir };
+    const file = daemonLogPath(endpoint, env);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, "one\ntwo\nthree\n");
     try {
-      const result = await arc(["daemon", "logs", "-n", "2"], {}, { ARC_IPC_PATH: endpoint });
+      const result = await arc(["daemon", "logs", "-n", "2"], {}, env);
       expect(result.out).toBe("two\nthree\n");
     } finally {
-      fs.rmSync(file, { force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves newlines and emits NDJSON when following appended lines", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "arc-logs-follow-"));
+    const endpoint = path.join(dir, "sock");
+    const env = { ARC_IPC_PATH: endpoint, ARC_DATA_DIR: dir };
+    const file = daemonLogPath(endpoint, env);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "init\n");
+    try {
+      const out = capture();
+      const err = capture();
+      const pending = runCli(["daemon", "logs", "--follow"], {
+        stdout: out.stream,
+        stderr: err.stream,
+        isTTY: false,
+        env,
+        registerSignals: true,
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      fs.appendFileSync(file, "line-a\x1b[31m\nline-b\n");
+      await new Promise((r) => setTimeout(r, 600));
+      process.emit("SIGINT");
+      const code = await pending;
+      expect(code).toBe(EXIT_CODES.OK);
+      expect(out.text()).toBe("init\nline-a\nline-b\n");
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
   it("explains when there is no log", async () => {
-    const endpoint = path.join(os.tmpdir(), `arc-none-${Date.now()}`, "sock");
-    const result = await arc(["daemon", "logs"], {}, { ARC_IPC_PATH: endpoint });
-    expect(result.code).toBe(EXIT_CODES.OK);
-    expect(result.out).toContain("No log yet");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "arc-none-"));
+    const endpoint = path.join(dir, "sock");
+    try {
+      const result = await arc(
+        ["daemon", "logs"],
+        {},
+        { ARC_IPC_PATH: endpoint, ARC_DATA_DIR: dir },
+      );
+      expect(result.code).toBe(EXIT_CODES.OK);
+      expect(result.out).toContain("No log yet");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

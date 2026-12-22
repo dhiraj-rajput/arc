@@ -69,7 +69,13 @@ export async function runUpdateSubcommand(options: {
     }
 
     const runner = options.runInstaller ?? defaultRunInstaller;
-    runner(check.installCommand.bin, check.installCommand.args, options.env);
+    if (options.runInstaller) {
+      runner(check.installCommand.bin, check.installCommand.args, options.env);
+    } else {
+      runner(check.installCommand.bin, check.installCommand.args, options.env, {
+        jsonFlag: options.jsonFlag,
+      });
+    }
   }
 
   if (options.jsonFlag) {

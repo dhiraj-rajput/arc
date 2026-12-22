@@ -1,29 +1,38 @@
-//! `get`, `recv` and quarantine of what arrived.
+//! `get`, `recv`, startup/post-restart download resumption, and quarantine helpers.
 
-use crate::rpc::core_error_response;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use arc_core::{
+    Clock, CoreError, CoreEvent, DISPLAY_WIDTH_CAP, EventSink, HistoryFile, HistoryRecord,
+    HistoryStatus, SystemClock, encode_hex,
+};
+use arc_ipc::{GetParams, GetResult, JsonRpcId, RPC_INVALID_PARAMS, RecvParams, RecvResult};
+use arc_notify::NotificationPayload;
+use arc_proto::Ticket;
+use arc_safety::{apply_quarantine, sanitize_display};
+use arc_storage::MAX_HISTORY_ENTRIES;
+use tracing::warn;
+
+use super::offer_accept::accept_offer_and_quarantine;
+use crate::env::resolve_default_downloads_dir;
 use crate::rpc::{
-    Arc, Clock, DISPLAY_WIDTH_CAP, DaemonContext, EventSink, GetParams, GetResult, HistoryRecord,
-    HistoryStatus, JsonRpcId, MAX_HISTORY_ENTRIES, NotificationAction, NotificationPayload,
-    OfferId, Ordering, PathBuf, RPC_INVALID_PARAMS, RecvParams, RecvResult, SystemClock, Ticket,
-    apply_quarantine, encode_hex, err_response, ok_response, resolve_default_downloads_dir,
-    sanitize_display, validate_mode_flags, warn,
+    DaemonContext, core_error_response, err_response, ok_response, parse_params, parse_params_or,
+    validate_mode_flags,
 };
 
-#[allow(clippy::too_many_lines)]
+const STARTUP_RESUME_INITIAL_DELAY: Duration = Duration::from_millis(500);
+const RESUME_RETRY_BACKOFFS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+
 pub(in crate::rpc) async fn handle_get(
     ctx: &DaemonContext,
     id: JsonRpcId,
     params: serde_json::Value,
 ) -> serde_json::Value {
-    let parsed: GetParams = match serde_json::from_value(params) {
+    let parsed: GetParams = match parse_params(&id, "get", params) {
         Ok(p) => p,
-        Err(err) => {
-            return err_response(
-                Some(id),
-                RPC_INVALID_PARAMS,
-                &format!("invalid get params: {err}"),
-            );
-        }
+        Err(resp) => return resp,
     };
 
     if let Err(msg) = validate_mode_flags(
@@ -42,7 +51,13 @@ pub(in crate::rpc) async fn handle_get(
     let _guard = ctx.enter_transfer();
     let now = SystemClock.now_unix();
 
-    if let Ok(ticket) = Ticket::decode(&parsed.ticket, now) {
+    let decoded = Ticket::decode(&parsed.ticket, now).ok();
+    let tracked_id = decoded.as_ref().map(|t| encode_hex(&t.root_hash[..16]));
+    let _dl_guard = tracked_id
+        .as_ref()
+        .map(|tid| ctx.enter_download(tid.clone()));
+
+    if let Some(ticket) = decoded {
         let transfer_id = encode_hex(&ticket.root_hash[..16]);
         ctx.engine.events().register_transfer_meta(
             &transfer_id,
@@ -51,61 +66,15 @@ pub(in crate::rpc) async fn handle_get(
             None,
             1,
         );
-
-        // `D18`: satisfy from verified local history without touching the network when possible.
-        if let Ok(Some(dedup_dest)) = ctx.engine.check_local_dedup(ticket.root_hash, &out_dir)
-            && std::fs::metadata(&dedup_dest).map_or(0, |m| m.len()) == ticket.total_bytes
-        {
-            let record = HistoryRecord {
-                transfer_id: transfer_id.clone(),
-                peer_id: encode_hex(&ticket.endpoint_id),
-                file_name: sanitize_display(&ticket.file_name, DISPLAY_WIDTH_CAP),
-                dest_path: dedup_dest,
-                files: Vec::new(),
-                total_bytes: ticket.total_bytes,
-                root_hash: ticket.root_hash,
-                status: HistoryStatus::Completed,
-                completed_at_unix: now,
-                error_reason: None,
-            };
-            if let Err(err) = ctx.store.append_history(&record, now) {
-                warn!(error = %err, %transfer_id, "failed to append dedup get history");
-            }
-            apply_quarantine_to_transfer(ctx, &transfer_id, "ticket", false);
-            ctx.engine.events().emit_progress_update(
-                &transfer_id,
-                "complete",
-                ticket.total_bytes,
-                ticket.total_bytes,
-                1,
-                1,
-                Some("local · dedup".to_owned()),
-                Some(0),
-            );
-            ctx.engine
-                .events()
-                .emit(arc_core::CoreEvent::TransferComplete {
-                    transfer_id: transfer_id.clone(),
-                    files_received: 1,
-                    bytes_received: ticket.total_bytes,
-                });
-            ctx.record_completed_transfer();
-            return ok_response(
-                id,
-                GetResult {
-                    transfer_id,
-                    out_dir: out_dir.to_string_lossy().into_owned(),
-                    files_received: 1,
-                    bytes_received: ticket.total_bytes,
-                },
-            );
+        if let Some(resp) = try_local_dedup(ctx, &id, &transfer_id, &ticket, &out_dir, now).await {
+            return resp;
         }
     }
 
     match ctx.engine.get_by_ticket(&parsed.ticket, &out_dir).await {
         Ok(outcome) => {
             ctx.record_completed_transfer();
-            apply_quarantine_to_transfer(ctx, &outcome.transfer_id, "ticket", false);
+            apply_quarantine_to_transfer(ctx, &outcome.transfer_id, "ticket", false).await;
             notify_get_done(ctx, &outcome).await;
             ok_response(
                 id,
@@ -118,10 +87,102 @@ pub(in crate::rpc) async fn handle_get(
             )
         }
         Err(err) => {
+            if let Some(tid) = &tracked_id {
+                ctx.engine.events().clear_transfer(tid);
+            }
             notify_get_failed(ctx, &parsed.ticket, now, &err).await;
             core_error_response(id, &err)
         }
     }
+}
+
+/// Attempts `D18` local content-addressed dedup off the async runtime without leaving mismatched copies.
+async fn try_local_dedup(
+    ctx: &DaemonContext,
+    id: &JsonRpcId,
+    transfer_id: &str,
+    ticket: &Ticket,
+    out_dir: &std::path::Path,
+    now: u64,
+) -> Option<serde_json::Value> {
+    let engine = Arc::clone(&ctx.engine);
+    let dedup_dir = out_dir.to_path_buf();
+    let root_hash = ticket.root_hash;
+    let expected_bytes = ticket.total_bytes;
+
+    let dedup_dest = tokio::task::spawn_blocking(move || {
+        let Ok(Some(dest)) = engine.check_local_dedup(root_hash, &dedup_dir) else {
+            return None;
+        };
+        if std::fs::metadata(&dest).map_or(0, |m| m.len()) == expected_bytes {
+            Some(dest)
+        } else {
+            // Remove stray copy if its size does not match the ticket.
+            let _ = std::fs::remove_file(&dest);
+            None
+        }
+    })
+    .await
+    .ok()
+    .flatten()?;
+
+    let record = HistoryRecord {
+        transfer_id: transfer_id.to_owned(),
+        peer_id: encode_hex(&ticket.endpoint_id),
+        file_name: sanitize_display(&ticket.file_name, DISPLAY_WIDTH_CAP),
+        dest_path: dedup_dest.clone(),
+        files: vec![HistoryFile {
+            path: dedup_dest,
+            size: ticket.total_bytes,
+            blake3: ticket.root_hash,
+        }],
+        total_bytes: ticket.total_bytes,
+        root_hash: ticket.root_hash,
+        status: HistoryStatus::Completed,
+        completed_at_unix: now,
+        error_reason: None,
+    };
+    let store = Arc::clone(&ctx.store);
+    let tid_log = transfer_id.to_owned();
+    if let Ok(Err(err)) =
+        tokio::task::spawn_blocking(move || store.append_history(&record, now)).await
+    {
+        warn!(error = %err, transfer_id = %tid_log, "failed to append dedup get history");
+    }
+
+    apply_quarantine_to_transfer(ctx, transfer_id, "ticket", false).await;
+    ctx.engine.events().emit_progress_update(
+        transfer_id,
+        "complete",
+        ticket.total_bytes,
+        ticket.total_bytes,
+        1,
+        1,
+        Some("local · dedup".to_owned()),
+        Some(0),
+    );
+    ctx.engine.events().emit(CoreEvent::TransferComplete {
+        transfer_id: transfer_id.to_owned(),
+        files_received: 1,
+        bytes_received: ticket.total_bytes,
+    });
+    let outcome = arc_core::GetOutcome {
+        transfer_id: transfer_id.to_owned(),
+        out_dir: out_dir.to_path_buf(),
+        files_received: 1,
+        bytes_received: ticket.total_bytes,
+    };
+    notify_get_done(ctx, &outcome).await;
+    ctx.record_completed_transfer();
+    Some(ok_response(
+        id.clone(),
+        GetResult {
+            transfer_id: outcome.transfer_id,
+            out_dir: outcome.out_dir.to_string_lossy().into_owned(),
+            files_received: 1,
+            bytes_received: ticket.total_bytes,
+        },
+    ))
 }
 
 pub(in crate::rpc) async fn handle_recv(
@@ -129,22 +190,12 @@ pub(in crate::rpc) async fn handle_recv(
     id: JsonRpcId,
     params: serde_json::Value,
 ) -> serde_json::Value {
-    let parsed: RecvParams = if params.is_null() {
-        RecvParams {
-            out_dir: None,
-            auto: None,
-        }
-    } else {
-        match serde_json::from_value(params) {
-            Ok(p) => p,
-            Err(err) => {
-                return err_response(
-                    Some(id),
-                    RPC_INVALID_PARAMS,
-                    &format!("invalid recv params: {err}"),
-                );
-            }
-        }
+    let parsed: RecvParams = match parse_params_or(&id, "recv", params, || RecvParams {
+        out_dir: None,
+        auto: None,
+    }) {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
 
     let out_dir = parsed.out_dir.map_or_else(
@@ -180,31 +231,37 @@ pub(in crate::rpc) async fn handle_recv(
         id,
         RecvResult {
             active: !ctx.is_shutting_down(),
-            transfers_completed: ctx.transfers_completed.load(Ordering::SeqCst),
+            transfers_completed: ctx.transfers_completed_count(),
         },
     )
 }
 
 /// Marks every file published by the newest history record of `transfer_id` (`C19`).
-pub(in crate::rpc) fn apply_quarantine_to_transfer(
+pub(super) async fn apply_quarantine_to_transfer(
     ctx: &DaemonContext,
     transfer_id: &str,
     origin_label: &str,
     fully_trusted: bool,
 ) {
-    let Ok(entries) = ctx.store.list_history(MAX_HISTORY_ENTRIES) else {
-        return;
-    };
-    let Some(rec) = entries.into_iter().find(|r| r.transfer_id == transfer_id) else {
-        return;
-    };
-    for file in rec.file_entries() {
-        if file.path.is_file()
-            && let Err(err) = apply_quarantine(&file.path, origin_label, fully_trusted)
-        {
-            warn!(error = %err, path = %file.path.display(), "failed applying quarantine marker");
+    let store = Arc::clone(&ctx.store);
+    let tid = transfer_id.to_owned();
+    let label = origin_label.to_owned();
+    let _ = tokio::task::spawn_blocking(move || {
+        let Ok(entries) = store.list_history(MAX_HISTORY_ENTRIES) else {
+            return;
+        };
+        let Some(rec) = entries.into_iter().find(|r| r.transfer_id == tid) else {
+            return;
+        };
+        for file in rec.file_entries() {
+            if file.path.is_file()
+                && let Err(err) = apply_quarantine(&file.path, &label, fully_trusted)
+            {
+                warn!(error = %err, path = %file.path.display(), "failed applying quarantine marker");
+            }
         }
-    }
+    })
+    .await;
 }
 
 async fn notify_get_done(ctx: &DaemonContext, outcome: &arc_core::GetOutcome) {
@@ -218,7 +275,7 @@ async fn notify_get_done(ctx: &DaemonContext, outcome: &arc_core::GetOutcome) {
         .await;
 }
 
-async fn notify_get_failed(ctx: &DaemonContext, ticket: &str, now: u64, err: &arc_core::CoreError) {
+async fn notify_get_failed(ctx: &DaemonContext, ticket: &str, now: u64, err: &CoreError) {
     let transfer_id = Ticket::decode(ticket, now)
         .map_or_else(|_| "ticket".to_owned(), |t| encode_hex(&t.root_hash[..16]));
     let _ = ctx
@@ -230,87 +287,109 @@ async fn notify_get_failed(ctx: &DaemonContext, ticket: &str, now: u64, err: &ar
         .await;
 }
 
-/// Accepts an offer via `ArcEngine`, clears persistent pending entry, applies `C19` quarantine,
-/// and broadcasts completion notification (`Phase 4`).
-pub async fn accept_offer_and_quarantine(
-    ctx: &Arc<DaemonContext>,
-    offer_id: OfferId,
-    out_dir: PathBuf,
-    selection: Option<Vec<usize>>,
-    override_fully_trusted: Option<bool>,
-) -> anyhow::Result<arc_core::GetOutcome> {
-    let record = ctx.engine.get_offer(&offer_id);
-    let peer = record.as_ref().map(|r| r.peer);
-    if let Some(rec) = &record {
-        ctx.engine.events().register_transfer_meta(
-            &encode_hex(&offer_id),
-            Some(rec.peer),
-            None,
-            None,
-            rec.summary.file_count,
-        );
-    }
-    let outcome = match ctx.engine.accept_offer(offer_id, selection, &out_dir).await {
-        Ok(outcome) => outcome,
-        Err(err) => {
-            let _ = ctx
-                .notifier
-                .dispatch(&NotificationPayload::transfer_failed(
-                    &encode_hex(&offer_id),
-                    &err.to_string(),
-                ))
-                .await;
-            return Err(err.into());
-        }
-    };
-    ctx.record_completed_transfer();
+const fn is_transient_resume_error(err: &CoreError) -> bool {
+    matches!(
+        err,
+        CoreError::Transport(_) | CoreError::DataPlane(_) | CoreError::Undelivered { .. }
+    )
+}
 
-    let (origin_label, default_ft) = match peer {
-        Some(ep) => ctx.identity.peer_quarantine_meta(&ep),
-        None => ("peer".to_owned(), false),
-    };
-    let fully_trusted = override_fully_trusted.unwrap_or(default_ft);
-    apply_quarantine_to_transfer(ctx, &outcome.transfer_id, &origin_label, fully_trusted);
-    let _ = ctx
-        .notifier
-        .resolve_offer_action(NotificationAction::Accept { offer_id })
-        .await;
-    let _ = ctx
-        .notifier
-        .dispatch(&NotificationPayload::transfer_complete(
-            &outcome.transfer_id,
-            &origin_label,
-            &outcome.out_dir.to_string_lossy(),
-        ))
-        .await;
-    Ok(outcome)
+/// Spawns a tracked background download for a persisted resume record.
+pub(super) fn spawn_resumed_download(
+    ctx: &Arc<DaemonContext>,
+    transfer_id: String,
+    ticket: String,
+    out_dir: PathBuf,
+    wait_for_startup: bool,
+) {
+    let task_ctx = Arc::clone(ctx);
+    ctx.spawn_background_task(async move {
+        let _guard = task_ctx.enter_transfer();
+        let _dl_guard = task_ctx.enter_download(transfer_id.clone());
+
+        let now = SystemClock.now_unix();
+        if let Ok(decoded) = Ticket::decode(&ticket, now) {
+            task_ctx.engine.events().register_transfer_meta(
+                &transfer_id,
+                Some(decoded.endpoint_id),
+                None,
+                None,
+                1,
+            );
+        }
+        task_ctx.engine.events().mark_transfer_resumed(&transfer_id);
+
+        if wait_for_startup && sleep_or_shutdown(&task_ctx, STARTUP_RESUME_INITIAL_DELAY).await {
+            task_ctx.engine.events().clear_transfer(&transfer_id);
+            return;
+        }
+
+        let mut attempt = 0usize;
+        loop {
+            if task_ctx.is_shutting_down() {
+                task_ctx.engine.events().clear_transfer(&transfer_id);
+                return;
+            }
+            match task_ctx.engine.get_by_ticket(&ticket, &out_dir).await {
+                Ok(outcome) => {
+                    task_ctx.record_completed_transfer();
+                    apply_quarantine_to_transfer(&task_ctx, &outcome.transfer_id, "ticket", false)
+                        .await;
+                    notify_get_done(&task_ctx, &outcome).await;
+                    return;
+                }
+                Err(err) if is_transient_resume_error(&err) => {
+                    if let Some(&backoff) = RESUME_RETRY_BACKOFFS.get(attempt) {
+                        attempt = attempt.saturating_add(1);
+                        warn!(
+                            error = %err,
+                            %transfer_id,
+                            retry_in_secs = backoff.as_secs(),
+                            "transient error resuming download; retrying"
+                        );
+                        if sleep_or_shutdown(&task_ctx, backoff).await {
+                            task_ctx.engine.events().clear_transfer(&transfer_id);
+                            return;
+                        }
+                        continue;
+                    }
+                    // Preserve resume record on transient network errors so a later resume or restart can retry.
+                    task_ctx.engine.events().clear_transfer(&transfer_id);
+                    warn!(error = %err, %transfer_id, "resumed download deferred after transient network error");
+                    return;
+                }
+                Err(err) => {
+                    // Permanent error (e.g. expired/invalid ticket, cancelled, integrity failure):
+                    // drop the resume row so it is not retried endlessly.
+                    let _ = task_ctx.store.remove_resume(&transfer_id);
+                    task_ctx.engine.events().clear_transfer(&transfer_id);
+                    warn!(error = %err, %transfer_id, "could not restart an interrupted download");
+                    return;
+                }
+            }
+        }
+    });
+}
+
+async fn sleep_or_shutdown(ctx: &DaemonContext, delay: Duration) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(delay) => ctx.is_shutting_down(),
+        () = ctx.shutdown_requested() => true,
+    }
 }
 
 /// Starts the downloads that were running when the daemon last stopped.
 ///
-/// Each one runs in its own task, so a slow or unreachable sender never holds up startup.
-/// Blocks already stored are reused, so only the missing data is fetched again.
+/// Each one runs in its own tracked background task so a slow or unreachable sender never
+/// holds up startup and shutdown drains or cancels it cleanly.
 pub(crate) fn resume_interrupted_downloads(ctx: &Arc<DaemonContext>) {
     for download in ctx.engine.interrupted_downloads() {
-        let ctx = Arc::clone(ctx);
-        tokio::spawn(async move {
-            let _guard = ctx.enter_transfer();
-            match ctx
-                .engine
-                .get_by_ticket(&download.ticket, &download.out_dir)
-                .await
-            {
-                Ok(outcome) => {
-                    ctx.record_completed_transfer();
-                    apply_quarantine_to_transfer(&ctx, &outcome.transfer_id, "ticket", false);
-                    notify_get_done(&ctx, &outcome).await;
-                }
-                Err(err) => {
-                    // An expired or unusable ticket would otherwise be retried at every start.
-                    let _ = ctx.store.remove_resume(&download.transfer_id);
-                    warn!(error = %err, "could not restart an interrupted download");
-                }
-            }
-        });
+        spawn_resumed_download(
+            ctx,
+            download.transfer_id,
+            download.ticket,
+            download.out_dir,
+            true,
+        );
     }
 }

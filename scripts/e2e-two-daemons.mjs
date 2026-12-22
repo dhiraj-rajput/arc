@@ -42,8 +42,8 @@ function makeUser(name) {
     ...process.env,
     ARC_IPC_PATH: ipc,
     ARC_DATA_DIR: path.join(home, "data"),
-    ARC_DEVICE_NAME: name,
-    ARC_NO_UPDATE_NOTIFIER: "1",
+    ARC_DISPLAY_NAME: name,
+    ARC_NO_UPDATE_CHECK: "1",
     ARC_INSECURE_DEV_KEY: "1",
   };
   return { name, home, work, env };
@@ -428,6 +428,6 @@ for (const user of [alice, bob]) {
 }
 console.log(`\n${checks.length - failed}/${checks.length} checks passed (scratch: ${root})`);
 if (failed === 0) {
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 process.exit(failed === 0 ? 0 : 1);

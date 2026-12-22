@@ -1,5 +1,5 @@
 import { sanitizeTerminalText } from "./escape.js";
-import { formatBytes, formatEta } from "./format.js";
+import { formatBytes, formatEta, percent } from "./format.js";
 import type {
   JsonRpcNotification,
   OfferChangedEvent,
@@ -29,7 +29,7 @@ function formatProgress(params: Partial<TransferProgressEvent>): string {
   const done = finite(params.bytesTransferred);
   const total = finite(params.totalBytes);
   if (done !== undefined && total !== undefined && total > 0) {
-    parts.push(`${Math.min(100, Math.max(0, Math.floor((done / total) * 100)))}%`);
+    parts.push(`${percent(done, total)}%`);
   }
   if (typeof params.route === "string" && params.route.length > 0) {
     parts.push(`route=${sanitizeTerminalText(params.route)}`);
@@ -106,7 +106,9 @@ export function attachNotificationPrinter(
     const id = text(params.transferId, "");
     const state = text(params.state, "");
     const previous = lastLine.get(id);
-    const finished = params.bytesTransferred === params.totalBytes;
+    const done = finite(params.bytesTransferred);
+    const total = finite(params.totalBytes);
+    const finished = done !== undefined && total !== undefined && total > 0 && done >= total;
     if (previous?.state === state && !finished && now() - previous.at < PLAIN_LINE_EVERY_MS) {
       return;
     }

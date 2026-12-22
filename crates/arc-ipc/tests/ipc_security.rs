@@ -14,11 +14,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+#[cfg(feature = "ts-export")]
+use arc_ipc::export_ts_bindings;
 use arc_ipc::{
     HandshakeParams, IPC_PROTOCOL_VERSION, IncomingFrame, IpcError, IpcLineReader,
     LocalIpcListener, LocalIpcStream, MAX_IPC_LINE_BYTES, MAX_MALFORMED_JSON_STRIKES,
-    check_handshake, export_ts_bindings, read_bounded_line, resolve_ipc_endpoint_with,
-    write_json_line,
+    check_handshake, read_bounded_line, resolve_ipc_endpoint_with, write_json_line,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncWriteExt, BufReader, ReadBuf};
@@ -307,10 +308,11 @@ async fn i07_concurrent_clients_receive_events() {
     server_task.await.unwrap();
 }
 
+#[cfg(feature = "ts-export")]
 #[test]
 fn ts_rs_generated_file_exists_and_is_non_empty() {
-    let out =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/arc-share/src/generated/ipc.ts");
+    let dir = TempDir::new().unwrap();
+    let out = dir.path().join("ipc.ts");
     let written = export_ts_bindings(&out).unwrap();
     let content = std::fs::read_to_string(&written).unwrap();
     assert_ne!(content.trim(), "");
@@ -320,4 +322,51 @@ fn ts_rs_generated_file_exists_and_is_non_empty() {
     assert!(content.contains("export type SendResult ="));
     assert!(content.contains("export type DoctorResult ="));
     assert!(content.contains("export type StatusResult ="));
+}
+
+#[tokio::test]
+async fn notifications_do_not_penalize_and_valid_frames_reset_strikes() {
+    let payload = concat!(
+        "not-json\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"client.ping\",\"params\":{\"ok\":true}}\n",
+        "also-bad\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"status\"}\n",
+        "bad-1\n",
+        "bad-2\n",
+    );
+    let mut reader = IpcLineReader::new(Cursor::new(payload.as_bytes()));
+
+    assert!(matches!(
+        reader.next_frame().await.unwrap().unwrap(),
+        IncomingFrame::MalformedStrike { strikes: 1, .. }
+    ));
+    // Notification resets strikes to 0 and is skipped cleanly; next frame is "also-bad" (strike 1, not 2).
+    assert!(matches!(
+        reader.next_frame().await.unwrap().unwrap(),
+        IncomingFrame::MalformedStrike { strikes: 1, .. }
+    ));
+    let req = reader.next_frame().await.unwrap().unwrap();
+    assert!(matches!(req, IncomingFrame::Request(r) if r.method == "status"));
+    assert_eq!(reader.malformed_strikes(), 0);
+
+    // Two more bad lines only reach strike 2 (proving valid request reset counter).
+    assert!(matches!(
+        reader.next_frame().await.unwrap().unwrap(),
+        IncomingFrame::MalformedStrike { strikes: 1, .. }
+    ));
+    assert!(matches!(
+        reader.next_frame().await.unwrap().unwrap(),
+        IncomingFrame::MalformedStrike { strikes: 2, .. }
+    ));
+    assert!(reader.next_frame().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn oversized_line_drains_remainder_so_next_line_is_clean() {
+    let payload = b"0123456789abcdefghijklmnopqrstuvwxyz\nok\n";
+    let mut reader = BufReader::new(Cursor::new(payload.as_slice()));
+    let err = read_bounded_line(&mut reader, 16).await.unwrap_err();
+    assert!(matches!(err, IpcError::LineTooLarge { max: 16 }));
+    let next = read_bounded_line(&mut reader, 16).await.unwrap().unwrap();
+    assert_eq!(next, "ok");
 }

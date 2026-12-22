@@ -5,29 +5,17 @@
     clippy::arithmetic_side_effects
 )]
 
+mod common;
+
 use std::fs;
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arc_core::CoreError;
 use arc_proto::Ticket;
-use arc_transport_iroh::{IrohConfig, IrohTransport, MdnsMode, NetworkMode};
-use arcd::{DaemonConfig, StartedDaemon, start_daemon};
+use arc_transport_iroh::{IrohConfig, IrohTransport, MdnsMode};
+use common::{ipc_endpoint_path, start_lan_daemon};
 use iroh::EndpointAddr;
 use tempfile::TempDir;
-
-async fn start_lan_daemon(data_dir: PathBuf, ipc_path: PathBuf) -> StartedDaemon {
-    start_daemon(DaemonConfig {
-        mode: NetworkMode::LanOnly,
-        data_dir: Some(data_dir),
-        ipc_path: Some(ipc_path),
-        mdns: MdnsMode::Off,
-        loopback_only: true,
-        ..DaemonConfig::default()
-    })
-    .await
-    .unwrap()
-}
 
 #[tokio::test]
 async fn e22_wrong_endpoint_key_fails_authentication_cleanly() {
@@ -44,16 +32,8 @@ async fn e22_wrong_endpoint_key_fails_authentication_cleanly() {
     let src_file = src_dir.join("secret.txt");
     fs::write(&src_file, payload).unwrap();
 
-    #[cfg(unix)]
-    let (sender_ipc, recv_ipc) = (tmp.path().join("sender.sock"), tmp.path().join("recv.sock"));
-    #[cfg(windows)]
-    let (sender_ipc, recv_ipc) = {
-        let pid = std::process::id();
-        (
-            std::path::PathBuf::from(format!(r"\\.\pipe\arc-test-sender-{pid}-e22")),
-            std::path::PathBuf::from(format!(r"\\.\pipe\arc-test-recv-{pid}-e22")),
-        )
-    };
+    let sender_ipc = ipc_endpoint_path(tmp.path(), "sender-e22");
+    let recv_ipc = ipc_endpoint_path(tmp.path(), "recv-e22");
 
     let sender_daemon = start_lan_daemon(sender_data, sender_ipc).await;
     let recv_daemon = start_lan_daemon(recv_data, recv_ipc).await;

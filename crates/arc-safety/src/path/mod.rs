@@ -1,6 +1,5 @@
 //! Cross-OS path sanitization, sender filesystem scanning, and atomic receiver file publishing.
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -13,14 +12,12 @@ mod sanitize;
 mod scan;
 
 pub use receiver::AtomicReceiverFile;
-pub(crate) use receiver::{apply_safe_permissions, map_dir_err};
 pub use sanitize::{resolve_collision, sanitize_component, sanitize_rel_path};
 pub use scan::{
     ScanOptions, ScanReport, SkippedEntry, scan_sender_path, scan_sender_path_with_opts,
 };
 
 use crate::error::SafetyError;
-use crate::ignore::ArcIgnore;
 
 /// Maximum total path byte length enforced during sender scans (`B19`).
 pub const MAX_PATH_BYTES: usize = 4096;
@@ -41,7 +38,7 @@ pub struct ScannedFile {
     pub is_dir: bool,
 }
 
-fn check_path_limits(path: &Path) -> Result<(), SafetyError> {
+pub(crate) fn check_path_limits(path: &Path) -> Result<(), SafetyError> {
     let len = path.as_os_str().len();
     if len > MAX_PATH_BYTES {
         return Err(SafetyError::PathTooLong {
@@ -53,7 +50,10 @@ fn check_path_limits(path: &Path) -> Result<(), SafetyError> {
     Ok(())
 }
 
-fn check_component_limit(full_path: &Path, name: &std::ffi::OsStr) -> Result<(), SafetyError> {
+pub(crate) fn check_component_limit(
+    full_path: &Path,
+    name: &std::ffi::OsStr,
+) -> Result<(), SafetyError> {
     let len = name.len();
     if len > MAX_COMPONENT_BYTES {
         return Err(SafetyError::PathTooLong {

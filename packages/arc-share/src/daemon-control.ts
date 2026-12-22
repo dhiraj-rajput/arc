@@ -29,10 +29,16 @@ async function readDaemonPid(
 ): Promise<number | undefined> {
   try {
     await client.handshake(version);
+  } catch (err) {
+    // Even on VERSION_MISMATCH, try reading status.pid so we still wait for exit before replacing binaries.
+    if (!(err instanceof IpcError && err.code === "VERSION_MISMATCH")) {
+      return undefined;
+    }
+  }
+  try {
     const status = await client.call<StatusResult>("status");
     return status.pid;
   } catch {
-    // An incompatible daemon can still be told to shut down.
     return undefined;
   }
 }

@@ -28,7 +28,9 @@ Before creating any crate, file, module, trait, or abstraction, pass every item 
 
 - Rust: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy -p arcd` (the shipped feature set, without test utilities), `cargo nextest run --workspace`, `cargo deny check`.
 - TypeScript: `bun run biome:check`, `bun run typecheck`, `bun run knip`, `bun run test`, `bun run build`.
-- End to end: `bun run build && cargo build -p arcd && node scripts/e2e-two-daemons.mjs` runs two real daemons and drives them through the CLI. `--big-mib` and `--interrupt-mib` set the test file sizes. Linux only so far.
+- End to end:
+  - `bun run build && cargo build -p arcd && ARC_DAEMON_BIN=$PWD/target/debug/arcd node scripts/e2e-two-daemons.mjs` runs two real daemons and drives them through the CLI (`--big-mib` and `--interrupt-mib` set the test file sizes; works on Linux, macOS, and Windows).
+  - `ARC_DAEMON_BIN=$PWD/target/debug/arcd python3 scripts/tui-pty-e2e.py` exercises the Ink TUI and Waiting Room games in a real PTY against two real daemons (Linux/macOS).
 - `packages/arc-share/src/generated/ipc.ts` is written by `cargo test -p arc-ipc`. Change the Rust types, run the tests and commit the result; never edit it by hand.
 - Test-only helpers (`arc-core` fakes, the in-memory key store) sit behind the `test-util` feature.
 - Update [docs/STATUS.md](docs/STATUS.md) when a feature starts or stops working end to end. A unit-tested library function that the daemon never calls does not count.

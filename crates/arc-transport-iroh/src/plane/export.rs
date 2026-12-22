@@ -1,8 +1,10 @@
-//! Collection export, local dedup and partial-file recovery.
+//! Parallel bounded collection export, local dedup and partial-file recovery.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use arc_safety::{ResumableReceiverFile, SafetyError, copy_or_reflink, resolve_collision};
 use arc_storage::{ArcStore, HistoryFile, HistoryRecord, HistoryStatus};
@@ -14,10 +16,12 @@ use iroh_blobs::{
     },
     format::collection::Collection,
 };
+use n0_future::{FuturesUnordered, StreamExt};
+use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 
 use super::TempFileCleanup;
-use super::download::download_capped;
+use super::download::download_capped_shared;
 use super::fetch::FetchContext;
 use super::paths::{
     check_writable_space, ensure_safe_dir_tree, hash_regular_file, prepare_export_staging_path,
@@ -26,6 +30,9 @@ use super::paths::{
 use super::publish::{lock_content, publish_staged_file};
 use super::staging::note_staging_in;
 use crate::error::TransportError;
+
+/// Bounded concurrency for multi-file export + verification + publish.
+pub(super) const MAX_CONCURRENT_EXPORTS: usize = 16;
 
 /// Exports one verified blob from the receive store to `target`, returning its size.
 pub(super) async fn export_blob(
@@ -54,67 +61,125 @@ pub(super) async fn blob_size(ctx: &FetchContext<'_>, hash: Hash) -> Result<u64,
     }
 }
 
-/// Writes every selected collection entry below `abs_out_dir`.
+/// Writes every selected collection entry below `abs_out_dir` with bounded parallelism
+/// (`MAX_CONCURRENT_EXPORTS = 16`), preserving deterministic output ordering by manifest index
+/// and enforcing `remaining_download_cap` on any re-fetch fallback (never `u64::MAX`).
 pub(super) async fn export_collection(
     ctx: &FetchContext<'_>,
     peer_id: iroh::EndpointId,
     collection: &Collection,
     selection: Option<&[usize]>,
     abs_out_dir: &Path,
+    remaining_download_cap: u64,
 ) -> Result<Vec<HistoryFile>, TransportError> {
-    let mut published = Vec::new();
+    let mut regular_entries: Vec<(usize, String, Hash)> = Vec::new();
 
+    // Create empty directories upfront and collect selected regular files in manifest order.
     for (idx, (raw_name, blob_hash)) in collection.iter().enumerate() {
         if selection.is_some_and(|selected| !selected.contains(&idx)) {
             continue;
         }
-
         // Empty folders travel as entries whose name ends in `/`.
         if let Some(dir_name) = raw_name.strip_suffix('/') {
             let dir = abs_out_dir.join(sanitize_safe_rel_path(dir_name)?);
             ensure_safe_dir_tree(abs_out_dir, &dir)?;
             continue;
         }
+        regular_entries.push((idx, raw_name.clone(), *blob_hash));
+    }
 
-        let safe_rel = sanitize_safe_rel_path(raw_name)?;
-        let _lock = lock_content(abs_out_dir, *blob_hash.as_bytes()).await;
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_EXPORTS));
+    let refetch_budget = Arc::new(AtomicU64::new(0));
+    let mut in_flight = FuturesUnordered::new();
+    let mut published: Vec<(usize, HistoryFile)> = Vec::with_capacity(regular_entries.len());
 
-        if let Some(file) =
-            try_local_dedup_into(ctx.history_store, *blob_hash, None, abs_out_dir, &safe_rel)
-                .await?
-        {
-            published.push(file);
-            continue;
+    for (idx, raw_name, blob_hash) in regular_entries {
+        while in_flight.len() >= MAX_CONCURRENT_EXPORTS {
+            let item = in_flight.next().await.ok_or_else(|| {
+                TransportError::Blobs("export queue unexpectedly empty".to_owned())
+            })??;
+            published.push(item);
         }
 
-        let stage_path = prepare_export_staging_path(abs_out_dir, *blob_hash)?;
-        let _cleanup = TempFileCleanup(stage_path.clone());
-
-        let size = match export_blob(ctx, *blob_hash, &stage_path).await {
-            Ok(size) => size,
-            Err(first_err) => {
-                warn!(hash = %blob_hash, error = %first_err, "collection blob export failed; re-fetching");
-                download_capped(ctx, HashAndFormat::raw(*blob_hash), peer_id, u64::MAX).await?;
-                export_blob(ctx, *blob_hash, &stage_path).await?
-            }
-        };
-
-        let path = publish_staged_file(
-            &stage_path,
-            abs_out_dir,
-            &safe_rel,
-            size,
-            *blob_hash.as_bytes(),
-        )
-        .await?;
-        published.push(HistoryFile {
-            path,
-            size,
-            blake3: *blob_hash.as_bytes(),
+        let sem = Arc::clone(&semaphore);
+        let budget = Arc::clone(&refetch_budget);
+        in_flight.push(async move {
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|e| TransportError::Blobs(format!("export semaphore closed: {e}")))?;
+            let file = export_one_entry(
+                ctx,
+                peer_id,
+                &raw_name,
+                blob_hash,
+                abs_out_dir,
+                &budget,
+                remaining_download_cap,
+            )
+            .await?;
+            Ok::<_, TransportError>((idx, file))
         });
     }
 
-    Ok(published)
+    while let Some(res) = in_flight.next().await {
+        published.push(res?);
+    }
+
+    published.sort_by_key(|(idx, _)| *idx);
+    Ok(published.into_iter().map(|(_, file)| file).collect())
+}
+
+async fn export_one_entry(
+    ctx: &FetchContext<'_>,
+    peer_id: iroh::EndpointId,
+    raw_name: &str,
+    blob_hash: Hash,
+    abs_out_dir: &Path,
+    refetch_budget: &AtomicU64,
+    remaining_download_cap: u64,
+) -> Result<HistoryFile, TransportError> {
+    let safe_rel = sanitize_safe_rel_path(raw_name)?;
+    let _lock = lock_content(abs_out_dir, *blob_hash.as_bytes()).await;
+
+    if let Some(file) =
+        try_local_dedup_into(ctx.history_store, blob_hash, None, abs_out_dir, &safe_rel).await?
+    {
+        return Ok(file);
+    }
+
+    let stage_path = prepare_export_staging_path(abs_out_dir, blob_hash)?;
+    let _cleanup = TempFileCleanup(stage_path.clone());
+
+    let size = match export_blob(ctx, blob_hash, &stage_path).await {
+        Ok(size) => size,
+        Err(first_err) => {
+            warn!(hash = %blob_hash, error = %first_err, "collection blob export failed; re-fetching with cap");
+            download_capped_shared(
+                ctx,
+                HashAndFormat::raw(blob_hash),
+                peer_id,
+                refetch_budget,
+                remaining_download_cap,
+            )
+            .await?;
+            export_blob(ctx, blob_hash, &stage_path).await?
+        }
+    };
+
+    let path = publish_staged_file(
+        &stage_path,
+        abs_out_dir,
+        &safe_rel,
+        size,
+        *blob_hash.as_bytes(),
+    )
+    .await?;
+    Ok(HistoryFile {
+        path,
+        size,
+        blake3: *blob_hash.as_bytes(),
+    })
 }
 
 /// `D18`: copies an identical file already received earlier instead of writing it from the network.

@@ -1,5 +1,6 @@
 //! Offer states and the queue of offers awaiting an answer.
 
+mod dedupe;
 mod hex;
 mod offer;
 mod queue;

@@ -36,7 +36,7 @@ async fn e02_mdns_disabled_manual_ticket_and_doctor_vlan_hint() {
     cfg_b.loopback_only = true;
     let b = IrohTransport::bind(cfg_b).await.unwrap();
 
-    let checks = a.doctor_probe().await.unwrap();
+    let checks = Transport::doctor_probe(&a).await.unwrap();
     let mdns = checks.iter().find(|c| c.name == "mdns").unwrap();
     assert_eq!(mdns.status, ProbeStatus::Warn);
     assert!(mdns.detail.contains("arc1_"));
@@ -154,10 +154,12 @@ async fn e05_e20_lan_only_and_unreachable_peer_fail_fast_without_relay() {
         .unwrap_err();
     assert!(err.to_string().contains("timed out") || err.to_string().contains("connect failed"));
 
-    let checks = t.doctor_probe().await.unwrap();
+    let checks = Transport::doctor_probe(&t).await.unwrap();
     let relay = checks.iter().find(|c| c.name == "relay").unwrap();
     assert_eq!(relay.status, ProbeStatus::Ok);
     assert!(relay.detail.contains("disabled"));
+    let direct = checks.iter().find(|c| c.name == "direct_path").unwrap();
+    assert!(direct.detail.contains("skipped"));
 
     t.shutdown().await.unwrap();
 }
@@ -241,9 +243,14 @@ async fn e21_force_relay_binds_zero_ip_transports_and_hides_direct_ips() {
     let cfg_dead = IrohConfig::force_relay(tmp.path().join("relay-dead"))
         .with_relay_urls([format!("http://127.0.0.1:{closed_port}")]);
     let t_dead = IrohTransport::bind(cfg_dead).await.unwrap();
-    let checks = t_dead.doctor_probe().await.unwrap();
+    let checks = Transport::doctor_probe(&t_dead).await.unwrap();
     let relay_check = checks.iter().find(|c| c.name == "relay").unwrap();
     assert_eq!(relay_check.status, ProbeStatus::Fail);
+
+    // Passing probe_relay = false skips TCP relay probing cleanly.
+    let skipped = t_dead.doctor_probe(None, false).await;
+    let skipped_relay = skipped.iter().find(|c| c.name == "relay").unwrap();
+    assert!(skipped_relay.detail.contains("probe=skipped"));
 
     t.shutdown().await.unwrap();
     t_dead.shutdown().await.unwrap();
@@ -315,7 +322,7 @@ async fn a_fixed_port_is_bound_and_reported_by_doctor() {
         .collect();
     assert!(ports.contains(&port), "bound {ports:?}, wanted {port}");
 
-    let checks = t.doctor_probe().await.unwrap();
+    let checks = Transport::doctor_probe(&t).await.unwrap();
     let direct = checks.iter().find(|c| c.name == "direct_path").unwrap();
     assert!(
         direct.detail.contains(&format!("fixed UDP port {port}")),
@@ -337,12 +344,22 @@ async fn public_relays_are_an_opt_in_fallback_and_the_token_stays_secret() {
 
     let mut both = IrohConfig::hybrid(tmp.path().join("both"))
         .with_relay_urls([own])
-        .with_relay_token(Some(" secret ".to_owned()))
+        .with_relay_token(Some(" tok-9f8e7d ".to_owned()))
         .with_public_relay_fallback(true);
     both.mdns = MdnsMode::Off;
-    assert_eq!(both.relay_token.as_deref(), Some("secret"));
+    assert_eq!(both.relay_token.as_deref(), Some("tok-9f8e7d"));
+    let dbg = format!("{both:?}");
+    assert!(
+        !dbg.contains("tok-9f8e7d") && dbg.contains("[REDACTED]"),
+        "IrohConfig Debug must redact relay_token: {dbg}"
+    );
+    let with_sk = both.clone().with_secret_key([0xAB; 32]);
+    assert!(
+        !format!("{with_sk:?}").contains("171"),
+        "IrohConfig Debug must redact secret_key"
+    );
     let t = IrohTransport::bind(both).await.unwrap();
-    let checks = t.doctor_probe().await.unwrap();
+    let checks = Transport::doctor_probe(&t).await.unwrap();
     let relay = checks.iter().find(|c| c.name == "relay").unwrap();
     assert!(
         relay.detail.contains("access_token=set"),

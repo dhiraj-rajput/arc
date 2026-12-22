@@ -1,13 +1,16 @@
 //! Messages arriving from peers.
 
-use crate::env::resolve_default_downloads_dir;
-use crate::rpc::{DaemonContext, accept_offer_and_quarantine};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use arc_core::{Clock, Fs, OfferAction, PolicyDecision, RealFs, SystemClock, encode_hex};
 use arc_notify::NotificationPayload;
 use arc_proto::{OfferReplyKind, WireMessage};
-use std::path::PathBuf;
-use std::sync::Arc;
 use tracing::{debug, warn};
+
+use crate::env::resolve_default_downloads_dir;
+use crate::pumps::announce_hosted_pairing;
+use crate::rpc::{DaemonContext, accept_offer_and_quarantine};
 
 pub(super) async fn handle_incoming_wire_message(
     ctx: &Arc<DaemonContext>,
@@ -15,11 +18,20 @@ pub(super) async fn handle_incoming_wire_message(
     msg: WireMessage,
 ) {
     let now_unix = SystemClock.now_unix();
-    if ctx
+    let pairing = ctx
         .identity
         .handle_pairing_wire(&ctx.transport, &ctx.store, from, &msg, now_unix)
-        .await
-    {
+        .await;
+    if pairing.handled {
+        if pairing.host_changed {
+            announce_hosted_pairing(ctx).await;
+        }
+        if let Some(alert) = pairing.security_alert {
+            let _ = ctx
+                .notifier
+                .dispatch(&NotificationPayload::security_alert(&alert))
+                .await;
+        }
         return;
     }
 
@@ -69,6 +81,22 @@ async fn accept_engine_offer(
     }
 }
 
+/// Queries available space on the mount containing `dir`, walking up to the nearest
+/// existing ancestor if `dir` has not been created yet.
+fn available_space_for_dir(dir: &Path) -> u64 {
+    let mut probe = dir;
+    while !probe.exists() {
+        let Some(parent) = probe.parent() else {
+            break;
+        };
+        if parent == probe {
+            break;
+        }
+        probe = parent;
+    }
+    RealFs.available_space(probe).unwrap_or(u64::MAX)
+}
+
 async fn handle_inbound_offer(
     ctx: &Arc<DaemonContext>,
     from: arc_core::EndpointId,
@@ -76,7 +104,11 @@ async fn handle_inbound_offer(
     now_unix: u64,
 ) {
     let dl_dir = resolve_default_downloads_dir(&ctx.data_dir);
-    let available = RealFs.available_space(&dl_dir).unwrap_or(u64::MAX);
+    let space_dir = ctx
+        .identity
+        .auto_accept_dest_dir(&from)
+        .unwrap_or_else(|| dl_dir.clone());
+    let available = available_space_for_dir(&space_dir);
     let pending = ctx.engine.pending_offers();
     let pending_from_peer = pending.iter().filter(|r| r.peer == from).count();
     let (decision, sender_label, _fully_trusted) = ctx.identity.evaluate_inbound_offer(
@@ -125,7 +157,8 @@ async fn handle_inbound_offer(
             let out = dest_dir.map_or(dl_dir, PathBuf::from);
             let offer_id = summary.offer_id;
             let auto_ctx = Arc::clone(ctx);
-            tokio::spawn(async move {
+            ctx.spawn_background_task(async move {
+                let _guard = auto_ctx.enter_transfer();
                 if let Err(err) =
                     accept_offer_and_quarantine(&auto_ctx, offer_id, out, None, Some(auto_ft)).await
                 {
@@ -134,7 +167,13 @@ async fn handle_inbound_offer(
             });
         }
         PolicyDecision::QueueSilent => {
-            accept_engine_offer(ctx, from, summary).await;
+            if accept_engine_offer(ctx, from, summary).await
+                && let Some(rec) = ctx.engine.get_offer(&summary.offer_id)
+            {
+                ctx.engine
+                    .events()
+                    .emit_offer_received(ctx.identity.format_offer_item(&rec));
+            }
         }
         PolicyDecision::PendingNotify => {
             if !accept_engine_offer(ctx, from, summary).await {

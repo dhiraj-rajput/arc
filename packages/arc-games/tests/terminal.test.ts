@@ -3,7 +3,8 @@ import { Canvas } from "../src/canvas.js";
 import { dinoDash } from "../src/dino.js";
 import { createFrameRenderer } from "../src/renderer.js";
 import { advance, createSession, renderSession } from "../src/session.js";
-import { detectRendererOptions, parseKeys, targetFps } from "../src/terminal.js";
+import { createKeyParser, detectRendererOptions, parseKeys, targetFps } from "../src/terminal.js";
+import { formatRunStats, restoreTerminal } from "../src/terminal-io.js";
 
 const truecolor = { colorMode: "truecolor", unicode: true } as const;
 
@@ -88,12 +89,21 @@ describe("canvas pixels", () => {
     expect(canvas.get(0, 0)).toMatchObject({ ch: "█", fg: 5 });
     canvas.pixel(3, 9, 1);
   });
+  it("sanitizes multi-character cell writes to a single safe code point", () => {
+    const canvas = new Canvas(2, 1);
+    canvas.set(0, 0, "A\x1b[31m");
+    canvas.set(1, 0, "");
+    expect(canvas.get(0, 0)?.ch).toBe("A");
+    expect(canvas.get(1, 0)?.ch).toBe(" ");
+  });
 });
 
 describe("terminal", () => {
   it("J07: halves the frame rate over SSH", () => {
     expect(targetFps({})).toBe(30);
     expect(targetFps({ SSH_CONNECTION: "10.0.0.1 5 10.0.0.2 22" })).toBe(15);
+    expect(targetFps({ SSH_TTY: "/dev/pts/0" })).toBe(15);
+    expect(targetFps({ SSH_CLIENT: "10.0.0.1 5 22" })).toBe(15);
   });
 
   it.each([
@@ -122,5 +132,61 @@ describe("terminal", () => {
     ]);
     expect(parseKeys("\x1b")).toEqual(["escape"]);
     expect(parseKeys("\x1b[200~\x1b[1;5C\x1b[15~!")).toEqual([]);
+  });
+
+  it("buffers escape sequences split across SSH chunks", () => {
+    const parser = createKeyParser();
+    expect(parser.feed("\x1b")).toEqual([]);
+    expect(parser.hasPending()).toBe(true);
+    expect(parser.feed("[")).toEqual([]);
+    expect(parser.feed("A")).toEqual(["up"]);
+    expect(parser.hasPending()).toBe(false);
+
+    expect(parser.feed("\x1bO")).toEqual([]);
+    expect(parser.feed("B")).toEqual(["down"]);
+
+    expect(parser.feed("\x1b[1;")).toEqual([]);
+    expect(parser.feed("5C")).toEqual([]);
+    expect(parser.hasPending()).toBe(false);
+
+    expect(parser.feed("\x1b")).toEqual([]);
+    expect(parser.flush()).toEqual(["escape"]);
+  });
+
+  it("always restores stdout even if stdin.setRawMode throws", () => {
+    const writes: string[] = [];
+    restoreTerminal(
+      {
+        isTTY: true,
+        setRawMode() {
+          throw new Error("EBADF");
+        },
+        on() {},
+        off() {},
+      },
+      {
+        write(chunk: string) {
+          writes.push(chunk);
+          return true;
+        },
+        on() {},
+        off() {},
+        once() {},
+      },
+    );
+    expect(writes.join("")).toBe("\x1b[0m\x1b[?25h\x1b[?1049l");
+  });
+
+  it("formats run stats without NaN when wallMs is 0", () => {
+    const out = formatRunStats({
+      frameMs: 1000 / 30,
+      frames: 0,
+      bytes: 0,
+      tickingMs: 0,
+      wallMs: 0,
+      cpuMs: 0,
+    });
+    expect(out).not.toContain("NaN");
+    expect(out).toContain("CPU 0.00%");
   });
 });

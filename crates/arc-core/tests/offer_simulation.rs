@@ -485,3 +485,16 @@ fn policy_same_day_quiet_hours_extension_and_over_cap() {
     ));
     assert!(next_backoff_secs(20, 42) <= OUTBOX_BACKOFF_CAP_SECS);
 }
+
+#[test]
+fn unknown_rate_limiter_prunes_expired_peers() {
+    let mut limiter = UnknownRateLimiter::default();
+    for i in 0u8..10u8 {
+        assert!(limiter.check_and_record([i; 32], 1_000, 3));
+    }
+    assert_eq!(limiter.tracked_peers(), 10);
+
+    // After 1 hour, all 10 prior peers are evicted when a new peer arrives.
+    assert!(limiter.check_and_record([99u8; 32], 1_000 + 3_600, 3));
+    assert_eq!(limiter.tracked_peers(), 1);
+}

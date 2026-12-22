@@ -5,7 +5,7 @@
 //! - `C11`: Partial file left from earlier run resumes by hash match; unrelated partials untouched.
 //! - `C13`: Crash before rename preserves intact partials as resumable and cleans vanished orphans.
 //! - `C14`: Crash between rename and history write reconciles cleanly on startup.
-//! - `D01`–`D03`: Persist verified bitfields across restarts without re-transferring verified chunks.
+//! - `D01`–`D03`: Persist resume records across restarts.
 //! - `L05`: History retention enforces 200 entries max and 90-day age cap.
 //! - `L07`: Temp dir leaks cleaned by janitor for stale `.partial` files while keeping active ones.
 
@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_storage::{
     ArcStore, HistoryRecord, HistoryStatus, MAX_HISTORY_AGE_SECS, MAX_HISTORY_ENTRIES,
-    PersistThrottle, RangeBitfield, ResumeRecord, janitor_clean_tmp,
+    ResumeRecord, janitor_clean_tmp,
 };
 use tempfile::tempdir;
 
@@ -29,7 +29,6 @@ fn sample_resume(
     total_bytes: u64,
     chunk_count: u64,
 ) -> ResumeRecord {
-    let bf = RangeBitfield::new(chunk_count);
     ResumeRecord {
         transfer_id: transfer_id.to_owned(),
         root_hash,
@@ -38,7 +37,7 @@ fn sample_resume(
         total_bytes,
         chunk_size: 16_384,
         chunk_count,
-        bitfield_bytes: bf.to_bytes(),
+        bitfield_bytes: Vec::new(),
         temp_path,
         dest_path,
         paused: false,
@@ -69,23 +68,17 @@ fn sample_history(
     }
 }
 
-/// `D01`–`D03` & `D12`: Resume CRUD, bitfield round-trip across reopen, pause state, and throttle.
+/// `D01`–`D03` & `D12`: Resume CRUD and pause state persist across reopen.
 #[test]
-fn d01_d03_resume_crud_pause_and_throttle() {
+fn d01_d03_resume_crud_and_pause() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("arc.redb");
     let temp_file = dir.path().join(".arc-tmp").join("t1.partial");
     let dest_file = dir.path().join("downloads").join("archive.tar.zst");
 
-    let mut throttle = PersistThrottle::new(1024, 5);
-    throttle.record_flushed(0, 1_700_000_000);
-    assert!(!throttle.should_flush(512, 1_700_000_002));
-    assert!(throttle.should_flush(1024, 1_700_000_002));
-    assert!(throttle.should_flush(512, 1_700_000_005));
-
     {
         let store = ArcStore::open(&db_path).unwrap();
-        let mut rec = sample_resume(
+        let rec = sample_resume(
             "tr-01",
             [0xAA; 32],
             temp_file.clone(),
@@ -93,10 +86,6 @@ fn d01_d03_resume_crud_pause_and_throttle() {
             65_536,
             4,
         );
-        let mut bf = rec.bitfield().unwrap();
-        bf.mark_verified(0).unwrap();
-        bf.mark_verified(2).unwrap();
-        rec.set_bitfield(&bf);
         store.upsert_resume(&rec).unwrap();
 
         assert!(store.set_paused("tr-01", true, 1_700_000_010).unwrap());
@@ -108,12 +97,6 @@ fn d01_d03_resume_crud_pause_and_throttle() {
     let loaded = store.get_resume("tr-01").unwrap().expect("resume exists");
     assert!(loaded.paused);
     assert_eq!(loaded.updated_at_unix, 1_700_000_010);
-    let bf = loaded.bitfield().unwrap();
-    assert!(bf.is_verified(0));
-    assert!(!bf.is_verified(1));
-    assert!(bf.is_verified(2));
-    assert!(!bf.is_verified(3));
-    assert_eq!(bf.missing_ranges(), vec![1..2, 3..4]);
 
     assert_eq!(store.list_resumes().unwrap().len(), 1);
     assert!(store.remove_resume("tr-01").unwrap());
@@ -121,7 +104,8 @@ fn d01_d03_resume_crud_pause_and_throttle() {
     assert_eq!(store.list_resumes().unwrap(), Vec::new());
 }
 
-/// `C13` & `C14`: Startup reconciliation promotes finished files, drops vanished orphans, and keeps intact partials.
+/// `C13` & `C14`: Startup reconciliation promotes verified finished files (removing temp),
+/// drops vanished orphans, and keeps intact partials.
 #[test]
 fn c13_c14_startup_reconciliation() {
     let dir = tempdir().unwrap();
@@ -131,10 +115,13 @@ fn c13_c14_startup_reconciliation() {
     fs::create_dir_all(&tmp_dir).unwrap();
     fs::create_dir_all(&dl_dir).unwrap();
 
-    // C14: `dest_path` already exists with exact matching size (crash between rename & history write).
+    // C14: `dest_path` already exists with matching size AND matching BLAKE3 hash.
+    let c14_bytes = vec![7u8; 2048];
+    let c14_hash = *blake3::hash(&c14_bytes).as_bytes();
     let c14_dest = dl_dir.join("published.bin");
-    fs::write(&c14_dest, vec![7u8; 2048]).unwrap();
+    fs::write(&c14_dest, &c14_bytes).unwrap();
     let c14_temp = tmp_dir.join("c14.partial");
+    fs::write(&c14_temp, b"leftover partial").unwrap();
 
     // C13 (orphaned): neither `dest_path` nor `temp_path` exists.
     let c13_orphan_dest = dl_dir.join("orphan.bin");
@@ -149,8 +136,8 @@ fn c13_c14_startup_reconciliation() {
     store
         .upsert_resume(&sample_resume(
             "c14-done",
-            [0x11; 32],
-            c14_temp,
+            c14_hash,
+            c14_temp.clone(),
             c14_dest.clone(),
             2048,
             2,
@@ -181,6 +168,10 @@ fn c13_c14_startup_reconciliation() {
     assert_eq!(report.promoted, vec!["c14-done".to_owned()]);
     assert_eq!(report.orphaned, vec!["c13-orphan".to_owned()]);
     assert_eq!(report.resumable, vec!["c13-resumable".to_owned()]);
+    assert!(
+        !c14_temp.exists(),
+        "stale partial file should be cleaned up upon promotion"
+    );
 
     // Only `c13-resumable` remains in resumes table.
     let remaining: Vec<String> = store
@@ -197,9 +188,50 @@ fn c13_c14_startup_reconciliation() {
     assert_eq!(by_path[0].transfer_id, "c14-done");
     assert_eq!(by_path[0].status, HistoryStatus::Completed);
 
-    let by_hash = store.find_history_by_hash([0x11; 32]).unwrap();
+    let by_hash = store.find_history_by_hash(c14_hash).unwrap();
     assert_eq!(by_hash.len(), 1);
     assert_eq!(by_hash[0].dest_path, c14_dest);
+}
+
+/// Regression: a same-size corrupted `dest_path` MUST NOT be promoted to `Completed`.
+#[test]
+fn reconcile_does_not_promote_same_size_corrupted_dest() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("arc.redb");
+    let tmp_dir = dir.path().join(".arc-tmp");
+    let dl_dir = dir.path().join("downloads");
+    fs::create_dir_all(&tmp_dir).unwrap();
+    fs::create_dir_all(&dl_dir).unwrap();
+
+    let expected_bytes = vec![0xAAu8; 2048];
+    let expected_hash = *blake3::hash(&expected_bytes).as_bytes();
+    let corrupted_bytes = vec![0xBBu8; 2048];
+
+    let dest_path = dl_dir.join("corrupted.bin");
+    let temp_path = tmp_dir.join("corrupted.partial");
+    fs::write(&dest_path, &corrupted_bytes).unwrap();
+    fs::write(&temp_path, vec![0xAAu8; 512]).unwrap();
+
+    let store = ArcStore::open(&db_path).unwrap();
+    store
+        .upsert_resume(&sample_resume(
+            "corrupted-1",
+            expected_hash,
+            temp_path.clone(),
+            dest_path.clone(),
+            2048,
+            2,
+        ))
+        .unwrap();
+
+    let report = store.reconcile_on_startup(1_700_000_600).unwrap();
+    assert!(
+        report.promoted.is_empty(),
+        "corrupted file must not promote"
+    );
+    assert_eq!(report.resumable, vec!["corrupted-1".to_owned()]);
+    assert!(temp_path.exists(), "partial file must remain for resume");
+    assert_eq!(store.find_history_by_path(&dest_path).unwrap(), Vec::new());
 }
 
 /// `L05`: History enforces max 200 entries and 90-day age pruning, plus `arc verify`/`D18` lookups.
@@ -305,32 +337,17 @@ fn c11_l07_janitor_cleans_stale_partials_keeps_active() {
 }
 
 #[test]
-fn d03_throttle_accessors_bitfield_and_janitor_edges() {
-    let throttle = PersistThrottle::with_baseline(2048, 10, 512, 1_000);
-    assert_eq!(throttle.min_bytes(), 2048);
-    assert_eq!(throttle.min_interval_secs(), 10);
-    assert_eq!(throttle.last_flushed_bytes(), 512);
-    assert_eq!(throttle.last_flushed_unix(), 1_000);
-    assert!(!throttle.should_flush(1000, 1_005));
-    assert!(throttle.should_flush(2560, 1_005));
-
-    let mut bf = RangeBitfield::try_new(10).unwrap();
-    bf.mark_verified(9).unwrap();
-    assert!(!bf.is_verified(99));
-    assert!(RangeBitfield::from_bytes(10, &[0xFF]).is_err());
-    assert!(RangeBitfield::from_bytes(10, &[0x00, 0xFF]).is_err());
-
+fn janitor_handles_missing_dir_and_nested_subdirs() {
     let dir = tempdir().unwrap();
     let missing_tmp = dir.path().join("missing-arc-tmp");
     assert_eq!(
-        ArcStore::janitor_clean_tmp(&missing_tmp, std::iter::empty::<PathBuf>(), 60, 2_000)
-            .unwrap(),
+        janitor_clean_tmp(&missing_tmp, std::iter::empty::<PathBuf>(), 60, 2_000).unwrap(),
         Vec::<PathBuf>::new()
     );
     let tmp_dir = dir.path().join(".arc-tmp");
     fs::create_dir_all(tmp_dir.join("nested-dir")).unwrap();
     assert_eq!(
-        ArcStore::janitor_clean_tmp(&tmp_dir, std::iter::empty::<PathBuf>(), 60, 2_000).unwrap(),
+        janitor_clean_tmp(&tmp_dir, std::iter::empty::<PathBuf>(), 60, 2_000).unwrap(),
         Vec::<PathBuf>::new()
     );
 }

@@ -1,25 +1,28 @@
 //! Brings up the store, identity, transport, engine and IPC listener.
 
-use super::{
-    BackgroundPumps, DaemonConfig, TMP_JANITOR_MAX_AGE_SECS, run_accept_loop, spawn_outbox_pump,
-    spawn_route_pump, spawn_upload_pump, spawn_wire_pump,
-};
-use crate::env::{enforce_root_and_dir_policy, resolve_data_dir, resolve_default_downloads_dir};
-use crate::events::DaemonEventSink;
-use crate::identity::DaemonIdentityManager;
-use crate::rpc::{DaemonContext, DaemonEngine};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use anyhow::Context;
 use arc_core::{ArcEngine, Clock, RealFs, SystemClock};
 use arc_ipc::{InstanceLock, LocalIpcListener, resolve_ipc_endpoint};
 use arc_notify::{DesktopNotifier, NotificationRouter, TerminalBellNotifier};
-use arc_storage::{ArcStore, janitor_clean_tmp};
+use arc_storage::ArcStore;
 use arc_transport_iroh::{IrohConfig, IrohTransport, NetworkMode};
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
+
+use super::{
+    BackgroundPumps, DaemonConfig, run_accept_loop, spawn_outbox_pump, spawn_route_pump,
+    spawn_upload_pump, spawn_wire_pump,
+};
+use crate::env::{enforce_root_and_dir_policy, resolve_data_dir};
+use crate::events::DaemonEventSink;
+use crate::identity::DaemonIdentityManager;
+use crate::janitor::{collect_pre_reconcile_tmp_dirs, run_startup_tmp_janitor};
+use crate::rpc::{DaemonContext, DaemonEngine};
 
 /// Handle to a running `arcd` instance.
 #[derive(Debug)]
@@ -79,6 +82,8 @@ pub async fn start_daemon_with_store(
     config: DaemonConfig,
     injected_store: Option<Arc<ArcStore>>,
 ) -> anyhow::Result<StartedDaemon> {
+    // `resolve_data_dir` normalizes lexically and enforces root/system-dir policy BEFORE
+    // mutating permissions or writing probe files.
     let data_dir = resolve_data_dir(config.data_dir.as_deref())?;
     enforce_root_and_dir_policy(&data_dir)?;
     let config = crate::settings::with_user_settings(config, &data_dir, |k| std::env::var(k).ok());
@@ -92,8 +97,9 @@ pub async fn start_daemon_with_store(
     let instance_lock = InstanceLock::acquire(&lock_path)
         .with_context(|| format!("failed to acquire instance lock `{}`", lock_path.display()))?;
 
-    let (store, now_unix) = open_and_reconcile_store(&data_dir, injected_store)?;
-    run_startup_tmp_janitor(&store, &data_dir, now_unix);
+    let (store, pre_reconcile_tmp_dirs, now_unix) =
+        open_and_reconcile_store(&data_dir, injected_store)?;
+    run_startup_tmp_janitor(&store, &data_dir, pre_reconcile_tmp_dirs, now_unix);
     let identity = DaemonIdentityManager::load_or_init(&data_dir, &store)?;
 
     let listener = LocalIpcListener::bind(&ipc_path)
@@ -102,9 +108,17 @@ pub async fn start_daemon_with_store(
 
     let iroh_cfg = build_iroh_config(&config, &data_dir, identity.device_secret_bytes());
 
-    let transport = IrohTransport::bind_with_store(iroh_cfg, Arc::clone(&store))
-        .await
-        .context("failed to bind IrohTransport")?;
+    let transport = match IrohTransport::bind_with_store(iroh_cfg, Arc::clone(&store)).await {
+        Ok(t) => t,
+        Err(err) => {
+            drop(listener);
+            #[cfg(unix)]
+            {
+                let _ = std::fs::remove_file(&ipc_path);
+            }
+            return Err(err).context("failed to bind IrohTransport");
+        }
+    };
 
     let events = DaemonEventSink::with_transport(transport.clone());
     let engine = Arc::new(
@@ -185,9 +199,9 @@ pub async fn start_daemon_with_store(
 }
 
 fn open_and_reconcile_store(
-    data_dir: &std::path::Path,
+    data_dir: &Path,
     injected_store: Option<Arc<ArcStore>>,
-) -> anyhow::Result<(Arc<ArcStore>, u64)> {
+) -> anyhow::Result<(Arc<ArcStore>, BTreeSet<PathBuf>, u64)> {
     let store = if let Some(s) = injected_store {
         s
     } else {
@@ -197,6 +211,9 @@ fn open_and_reconcile_store(
                 .with_context(|| format!("failed to open ArcStore `{}`", db_path.display()))?,
         )
     };
+
+    // Collect custom `out_dir` `.arc-tmp` paths BEFORE reconciliation deletes promoted/orphaned rows.
+    let pre_reconcile_dirs = collect_pre_reconcile_tmp_dirs(&store);
 
     let now_unix = SystemClock.now_unix();
     let reconcile = store
@@ -214,45 +231,5 @@ fn open_and_reconcile_store(
         );
     }
 
-    Ok((store, now_unix))
-}
-
-fn run_startup_tmp_janitor(store: &ArcStore, data_dir: &std::path::Path, now_unix: u64) {
-    let resumes = match store.list_resumes() {
-        Ok(list) => list,
-        Err(err) => {
-            warn!(error = %err, "failed to list resumable transfers for startup janitor");
-            Vec::new()
-        }
-    };
-
-    let active_temps: Vec<PathBuf> = resumes.iter().map(|r| r.temp_path.clone()).collect();
-    let mut tmp_dirs = BTreeSet::new();
-    tmp_dirs.insert(data_dir.join(".arc-tmp"));
-    tmp_dirs.insert(resolve_default_downloads_dir(data_dir).join(".arc-tmp"));
-    for temp in &active_temps {
-        if let Some(parent) = temp.parent() {
-            tmp_dirs.insert(parent.to_path_buf());
-        }
-    }
-
-    for tmp_dir in tmp_dirs {
-        match janitor_clean_tmp(&tmp_dir, &active_temps, TMP_JANITOR_MAX_AGE_SECS, now_unix) {
-            Ok(removed) if !removed.is_empty() => {
-                debug!(
-                    dir = %tmp_dir.display(),
-                    removed = removed.len(),
-                    "janitor removed stale .partial temp files"
-                );
-            }
-            Ok(_) => {}
-            Err(err) => {
-                warn!(
-                    dir = %tmp_dir.display(),
-                    error = %err,
-                    "startup .arc-tmp janitor failed"
-                );
-            }
-        }
-    }
+    Ok((store, pre_reconcile_dirs, now_unix))
 }

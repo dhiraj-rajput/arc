@@ -1,6 +1,21 @@
 //! Sender-side flows: scanning, ticket creation and peer offers.
 
-use super::*;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use arc_proto::{MAX_TOP_NAMES, OfferSummary, Ticket, WireMessage};
+use arc_safety::{FileFingerprint, ScannedFile, sanitize_display, snapshot_file};
+
+use super::util::sanitize_note;
+use super::{
+    ArcEngine, Clock, CoreError, CoreEvent, DEFAULT_OFFER_TTL_SECS, DISPLAY_WIDTH_CAP, DataPlane,
+    EventSink, Fs, OfferId, OfferState, SendOutcome, SendOutcomeState, TrackedTransfer,
+    TransferLifecycle, Transport, encode_hex,
+};
+use crate::traits::{EndpointId, PreparedShare};
+
+/// Maximum number of source files snapshotted for drift detection on multi-file sends.
+const MAX_DRIFT_SNAPSHOT_FILES: usize = 1_024;
 
 impl<T, D, C, F, E> ArcEngine<T, D, C, F, E>
 where
@@ -23,23 +38,39 @@ where
             return Err(CoreError::EmptyPaths);
         }
 
-        let single_source = if paths.len() == 1 {
-            paths
-                .first()
-                .and_then(|p| snapshot_file(p).ok().map(|fp| (p.clone(), fp)))
-        } else {
-            None
-        };
-
         let mut scanned: Vec<ScannedFile> = Vec::new();
+        let mut seen_rel: HashSet<PathBuf> = HashSet::new();
         for p in paths {
             let mut entries = self.fs.scan_path(p)?;
             keep_folder_name(p, &mut entries);
+            for entry in &entries {
+                if !seen_rel.insert(entry.rel_path.clone()) {
+                    return Err(CoreError::Safety(arc_safety::SafetyError::InvalidPath(
+                        format!(
+                            "duplicate relative path in selection: {}",
+                            entry.rel_path.display()
+                        ),
+                    )));
+                }
+            }
             scanned.append(&mut entries);
         }
         if !scanned.iter().any(|entry| !entry.is_dir) {
             return Err(CoreError::Safety(arc_safety::SafetyError::EmptySelection));
         }
+
+        // Snapshot regular files (not directory inodes) so resume can detect file-level drift (D13).
+        let source_files: Vec<(PathBuf, FileFingerprint)> = scanned
+            .iter()
+            .filter(|e| !e.is_dir)
+            .take(MAX_DRIFT_SNAPSHOT_FILES)
+            .filter_map(|e| {
+                snapshot_file(&e.abs_path)
+                    .ok()
+                    .map(|fp| (e.abs_path.clone(), fp))
+            })
+            .collect();
+        let primary_source = paths.first().cloned();
 
         let top_names: Vec<String> = scanned
             .iter()
@@ -65,11 +96,12 @@ where
                 now,
                 expires_at_unix,
                 lan_only,
-                single_source,
+                primary_source,
+                source_files,
             )
             .await
         } else {
-            self.create_share_ticket(&share, expires_at_unix, single_source)
+            self.create_share_ticket(&share, expires_at_unix, primary_source, source_files)
         }
     }
 
@@ -77,13 +109,14 @@ where
     pub(super) async fn send_peer_offer(
         &self,
         peer: EndpointId,
-        share: crate::traits::PreparedShare,
+        share: PreparedShare,
         top_names: Vec<String>,
         note: Option<String>,
         now: u64,
         expires_at_unix: u64,
         lan_only: bool,
-        single_source: Option<(PathBuf, FileFingerprint)>,
+        primary_source: Option<PathBuf>,
+        source_files: Vec<(PathBuf, FileFingerprint)>,
     ) -> Result<SendOutcome, CoreError> {
         let (id, summary) = {
             let mut guard = self.lock_state();
@@ -100,15 +133,18 @@ where
             summary.validate()?;
             guard.offers.insert_outbound(peer, summary.clone(), now)?;
             guard.offers.transition(&id, OfferState::Queued, now)?;
+            if lan_only {
+                guard.lan_only_offers.insert(id, true);
+            }
 
             let transfer_id = encode_hex(&id);
             let mut tracked = TrackedTransfer::new(transfer_id, share.total_bytes, now);
             tracked.state = TransferLifecycle::Queued;
             tracked.outbound = true;
-            if let Some((src_path, fp)) = single_source {
-                tracked.source_path = Some(src_path);
-                tracked.source_fingerprint = Some(fp);
-            }
+            tracked.file_count = share.file_count;
+            tracked.root_hash = Some(share.root_hash);
+            tracked.source_path = primary_source;
+            tracked.source_files = source_files;
             guard.transfers.insert(tracked.transfer_id.clone(), tracked);
             (id, summary)
         };
@@ -142,7 +178,7 @@ where
     }
 
     /// Tracks an offer that is about to be (re)delivered to `peer`, for example one reloaded
-    /// from the outbox. Returns `false` if the offer already finished.
+    /// from the outbox. Returns `false` if the offer already progressed or finished.
     pub fn queue_outbound(&self, peer: EndpointId, summary: &OfferSummary) -> bool {
         let now = self.clock.now_unix();
         let transfer_id = encode_hex(&summary.offer_id);
@@ -157,6 +193,8 @@ where
                 let mut tracked = TrackedTransfer::new(transfer_id, summary.total_bytes, now);
                 tracked.state = TransferLifecycle::Queued;
                 tracked.outbound = true;
+                tracked.file_count = summary.file_count;
+                tracked.root_hash = Some(summary.root_hash);
                 tracked
             });
         true
@@ -185,9 +223,10 @@ where
 
     pub(super) fn create_share_ticket(
         &self,
-        share: &crate::traits::PreparedShare,
+        share: &PreparedShare,
         expires_at_unix: u64,
-        single_source: Option<(PathBuf, FileFingerprint)>,
+        primary_source: Option<PathBuf>,
+        source_files: Vec<(PathBuf, FileFingerprint)>,
     ) -> Result<SendOutcome, CoreError> {
         let now = self.clock.now_unix();
         let safe_name = sanitize_display(&share.primary_name, DISPLAY_WIDTH_CAP);
@@ -207,10 +246,9 @@ where
             tracked.state = TransferLifecycle::Queued;
             tracked.outbound = true;
             tracked.file_count = share.file_count;
-            if let Some((src_path, fp)) = single_source {
-                tracked.source_path = Some(src_path);
-                tracked.source_fingerprint = Some(fp);
-            }
+            tracked.root_hash = Some(share.root_hash);
+            tracked.source_path = primary_source;
+            tracked.source_files = source_files;
             guard.transfers.insert(transfer_id.clone(), tracked);
         }
 
@@ -230,15 +268,24 @@ where
 }
 
 /// Scan results are relative to the scanned root. When that root is a directory, prefix its
-/// name so the receiver gets the folder back instead of its loose contents.
+/// name (resolving `.` / `..` via `canonicalize`) so the receiver gets the folder back
+/// instead of its loose contents.
 fn keep_folder_name(root: &Path, entries: &mut [ScannedFile]) {
     if entries.iter().all(|e| e.abs_path == root) {
         return;
     }
-    let Some(name) = root.file_name() else {
+    let folder_name = root
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .or_else(|| {
+            std::fs::canonicalize(root)
+                .ok()
+                .and_then(|canon| canon.file_name().map(std::ffi::OsStr::to_os_string))
+        });
+    let Some(name) = folder_name else {
         return;
     };
     for entry in entries {
-        entry.rel_path = Path::new(name).join(&entry.rel_path);
+        entry.rel_path = Path::new(&name).join(&entry.rel_path);
     }
 }

@@ -17,8 +17,11 @@ mutants.out/
 # OS / Editor
 .DS_Store
 Thumbs.db
+.claude/
 
 # Local secrets and logs
 .env
 .env.*
 *.log
+__pycache__/
+*.pyc

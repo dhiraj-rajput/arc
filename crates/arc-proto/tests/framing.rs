@@ -120,3 +120,19 @@ fn a05_alpn_and_protocol_version_helpers() {
         })
     ));
 }
+
+#[tokio::test]
+async fn trailing_garbage_after_valid_frame_rejected() {
+    let msg = WireMessage::Cancel {
+        offer_id: [0x42u8; 16],
+    };
+    let mut payload = postcard::to_allocvec(&msg).unwrap();
+    payload.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+
+    let mut framed = Vec::from(u32::try_from(payload.len()).unwrap().to_be_bytes());
+    framed.extend_from_slice(&payload);
+
+    let mut cursor = Cursor::new(framed);
+    let err = read_frame(&mut cursor).await.unwrap_err();
+    assert!(matches!(err, ProtoError::Decode(_)));
+}

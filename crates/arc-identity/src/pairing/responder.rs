@@ -1,18 +1,19 @@
 //! The device that shows the code.
 
-use super::PakeProvider;
+use std::fmt;
+
+use subtle::ConstantTimeEq as _;
+use zeroize::Zeroize as _;
+
 use super::{
     CONFIRM_DOMAIN_INIT, CONFIRM_DOMAIN_RESP, CpaceRistrettoProvider, MAX_PAIRING_ATTEMPTS,
     PairingCode, compute_confirm_mac, derive_sas_words,
 };
 use crate::error::IdentityError;
 use crate::keys::DeviceRecord;
-use std::fmt;
-use subtle::ConstantTimeEq as _;
-use zeroize::Zeroize as _;
 
-/// How long an unconfirmed pairing session blocks other attempts.
-pub const PAIRING_SESSION_TIMEOUT_SECS: u64 = 120;
+/// How long an unconfirmed pairing session blocks other peers from attempting the code.
+pub const PAIRING_SESSION_TIMEOUT_SECS: u64 = 30;
 
 /// Output produced by [`PairingResponder::accept_init`] awaiting final confirmation.
 #[derive(Debug, Clone)]
@@ -42,12 +43,11 @@ struct PendingResponderConfirm {
     session_id: [u8; 16],
     initiator_confirm_mac: [u8; 32],
     peer_record: DeviceRecord,
-    shared_key: [u8; 32],
 }
 
 impl Drop for PendingResponderConfirm {
     fn drop(&mut self) {
-        self.shared_key.zeroize();
+        self.initiator_confirm_mac.zeroize();
     }
 }
 
@@ -97,16 +97,31 @@ impl PairingResponder {
         now_unix: u64,
     ) -> Result<ResponderStepResult, IdentityError> {
         self.ensure_available(now_unix)?;
-        if let Some(active) = &self.active_session {
-            if now_unix
-                < active
-                    .started_at_unix
-                    .saturating_add(PAIRING_SESSION_TIMEOUT_SECS)
+
+        let peer_record = match &self.active_session {
+            Some(active)
+                if now_unix
+                    < active
+                        .started_at_unix
+                        .saturating_add(PAIRING_SESSION_TIMEOUT_SECS) =>
             {
-                return Err(IdentityError::PairingBusy);
+                let candidate = DeviceRecord::from_verified_bytes(peer_record_bytes)
+                    .map_err(|_| IdentityError::PairingBusy)?;
+                // Allow the same device to retry immediately (e.g. after a mistyped code whose
+                // PairReject was lost), while still rejecting concurrent different peers (`G05`).
+                if candidate.device_pub != active.peer_record.device_pub {
+                    return Err(IdentityError::PairingBusy);
+                }
+                self.active_session = None;
+                Some(candidate)
             }
-            self.active_session = None;
-        }
+            Some(_) => {
+                self.active_session = None;
+                None
+            }
+            None => None,
+        };
+
         if self.attempts >= MAX_PAIRING_ATTEMPTS {
             self.burned = true;
             return Err(IdentityError::PairingBurned {
@@ -116,7 +131,10 @@ impl PairingResponder {
         // Every `PairInit` is one guess at the code, whether or not the peer ever confirms.
         self.attempts = self.attempts.saturating_add(1);
 
-        let peer_record = DeviceRecord::from_verified_bytes(peer_record_bytes)?;
+        let peer_record = match peer_record {
+            Some(verified) => verified,
+            None => DeviceRecord::from_verified_bytes(peer_record_bytes)?,
+        };
         let local_bytes = self.local_record.to_bytes()?;
 
         let (yb, mut key) = CpaceRistrettoProvider::respond(
@@ -142,15 +160,14 @@ impl PairingResponder {
             &local_bytes,
         );
         let sas_words = derive_sas_words(&key, &session_id);
+        key.zeroize();
 
         self.active_session = Some(PendingResponderConfirm {
             started_at_unix: now_unix,
             session_id,
             initiator_confirm_mac: expected_init_mac,
             peer_record: peer_record.clone(),
-            shared_key: key,
         });
-        key.zeroize();
 
         Ok(ResponderStepResult {
             responder_cpace_msg: yb,
@@ -188,6 +205,13 @@ impl PairingResponder {
         if active.session_id != session_id {
             self.active_session = Some(active);
             return Err(IdentityError::PairingBusy);
+        }
+        if now_unix
+            >= active
+                .started_at_unix
+                .saturating_add(PAIRING_SESSION_TIMEOUT_SECS)
+        {
+            return Err(IdentityError::PairingExpired);
         }
 
         if !bool::from(initiator_confirm_mac.ct_eq(&active.initiator_confirm_mac)) {

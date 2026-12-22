@@ -70,7 +70,6 @@ anyhow = "1"
 ed25519-dalek = { version = "3", features = ["rand_core"] }
 zeroize = { version = "1", features = ["derive"] }
 rand = "0.10"
-rand_core = "0.10"
 subtle = "2.6"
 pakery-cpace = "0.6.2"
 pakery-crypto = { version = "0.6.2", default-features = false, features = ["std", "ristretto255", "cpace"] }

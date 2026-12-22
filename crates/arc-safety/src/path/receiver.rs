@@ -1,9 +1,12 @@
 //! Crash-safe atomic receiver file writer.
 
 use super::{File, OpenOptions, Path, PathBuf, SafetyError, Write, fs, io, resolve_collision};
-use crate::space::is_dir_read_only;
+use crate::staging::{
+    apply_safe_permissions, check_not_symlink, ensure_arc_tmp_dir, map_dir_err,
+    unique_attempt_suffix, validate_dest_dir,
+};
 
-/// Crash-safe, hash-verified receiver file writer using `.arc-tmp/<hex>.partial`.
+/// Crash-safe, hash-verified receiver file writer using `.arc-tmp/<hex>-<attempt>.partial`.
 #[derive(Debug)]
 pub struct AtomicReceiverFile {
     temp_path: PathBuf,
@@ -16,7 +19,7 @@ pub struct AtomicReceiverFile {
 }
 
 impl AtomicReceiverFile {
-    /// Opens a staging `.partial` file in `.arc-tmp` on the same volume as `dest_path`.
+    /// Opens a unique staging `.partial` file in `.arc-tmp` on the same volume as `dest_path`.
     ///
     /// Checks that the destination directory is writable (`C07`), invokes `space_check`
     /// to verify `expected_size` fits (`C08`), and refuses symlinks (`C18`).
@@ -26,29 +29,7 @@ impl AtomicReceiverFile {
         expected_hash: [u8; 32],
         space_check: impl FnOnce(&Path) -> Result<u64, SafetyError>,
     ) -> Result<Self, SafetyError> {
-        if dest_path.as_os_str().is_empty() {
-            return Err(SafetyError::InvalidPath(
-                "destination path is empty".to_owned(),
-            ));
-        }
-
-        let dest_dir = match dest_path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
-
-        let dir_meta = fs::symlink_metadata(dest_dir).map_err(|e| map_dir_err(e, dest_dir))?;
-        if !dir_meta.is_dir() {
-            return Err(SafetyError::InvalidPath(format!(
-                "destination parent is not a directory: {}",
-                dest_dir.display()
-            )));
-        }
-        if is_dir_read_only(&dir_meta) {
-            return Err(SafetyError::DestinationReadOnly {
-                path: dest_dir.to_path_buf(),
-            });
-        }
+        let dest_dir = validate_dest_dir(dest_path)?;
 
         let available = space_check(dest_dir)?;
         if available < expected_size {
@@ -59,47 +40,17 @@ impl AtomicReceiverFile {
         }
 
         // Refuse if destination already has a symlink planted there (C18).
-        if let Ok(dest_meta) = fs::symlink_metadata(dest_path)
-            && dest_meta.file_type().is_symlink()
-        {
-            return Err(SafetyError::SymlinkAtDestination {
-                path: dest_path.to_path_buf(),
-            });
-        }
+        check_not_symlink(dest_path)?;
 
-        let tmp_dir = dest_dir.join(".arc-tmp");
-        match fs::symlink_metadata(&tmp_dir) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(SafetyError::SymlinkAtDestination { path: tmp_dir });
-                }
-                if !meta.is_dir() {
-                    return Err(SafetyError::InvalidPath(format!(
-                        ".arc-tmp exists and is not a directory: {}",
-                        tmp_dir.display()
-                    )));
-                }
-                if is_dir_read_only(&meta) {
-                    return Err(SafetyError::DestinationReadOnly { path: tmp_dir });
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&tmp_dir).map_err(|err| map_dir_err(err, dest_dir))?;
-            }
-            Err(e) => return Err(map_dir_err(e, dest_dir)),
-        }
-
+        let tmp_dir = ensure_arc_tmp_dir(dest_dir)?;
         let hex = blake3::Hash::from(expected_hash).to_hex();
-        let temp_path = tmp_dir.join(format!("{hex}.partial"));
+        let suffix = unique_attempt_suffix();
+        let temp_path = tmp_dir.join(format!("{hex}-{suffix}.partial"));
 
-        if let Ok(meta) = fs::symlink_metadata(&temp_path) {
-            if meta.file_type().is_symlink() {
-                return Err(SafetyError::SymlinkAtDestination { path: temp_path });
-            }
-            fs::remove_file(&temp_path).map_err(|e| map_dir_err(e, dest_dir))?;
-        }
+        check_not_symlink(&temp_path)?;
 
-        // `create_new(true)` uses O_CREAT | O_EXCL / CREATE_NEW so symlinks are never followed.
+        // `create_new(true)` uses O_CREAT | O_EXCL / CREATE_NEW so symlinks are never followed
+        // and concurrent writes of the same hash never clobber each other.
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -164,21 +115,47 @@ impl AtomicReceiverFile {
         self.verify_staged()?;
         let mut candidate = self.final_path.clone();
         loop {
+            if let Err(err) = check_not_symlink(&candidate) {
+                let _ = fs::remove_file(&self.temp_path);
+                return Err(err);
+            }
+
             // `hard_link` fails when the target exists, which makes claiming a name atomic.
             match fs::hard_link(&self.temp_path, &candidate) {
                 Ok(()) => {
                     fs::remove_file(&self.temp_path)?;
                     return Ok(candidate);
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                // Filesystems without hard links (FAT, some network shares).
-                Err(_) if !candidate.exists() => {
-                    fs::rename(&self.temp_path, &candidate)?;
-                    return Ok(candidate);
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    if let Err(sym_err) = check_not_symlink(&candidate) {
+                        let _ = fs::remove_file(&self.temp_path);
+                        return Err(sym_err);
+                    }
                 }
-                Err(_) => {}
+                Err(err) if is_hard_link_unsupported(&err) => {
+                    if fs::symlink_metadata(&candidate).is_err() {
+                        fs::rename(&self.temp_path, &candidate)?;
+                        return Ok(candidate);
+                    }
+                    if let Err(sym_err) = check_not_symlink(&candidate) {
+                        let _ = fs::remove_file(&self.temp_path);
+                        return Err(sym_err);
+                    }
+                }
+                Err(err) => {
+                    let _ = fs::remove_file(&self.temp_path);
+                    return Err(SafetyError::Io(err));
+                }
             }
-            candidate = resolve_collision(Path::exists, wanted);
+
+            let next = resolve_collision(|p| fs::symlink_metadata(p).is_ok(), wanted);
+            if next == candidate {
+                let _ = fs::remove_file(&self.temp_path);
+                return Err(SafetyError::Io(io::Error::from(
+                    io::ErrorKind::AlreadyExists,
+                )));
+            }
+            candidate = next;
         }
     }
 
@@ -214,14 +191,10 @@ impl AtomicReceiverFile {
         apply_safe_permissions(&file)?;
         drop(file);
 
-        // Re-verify neither destination nor temp file became a symlink before rename (C18).
-        if let Ok(dest_meta) = fs::symlink_metadata(&self.final_path)
-            && dest_meta.file_type().is_symlink()
-        {
+        // Re-verify neither destination nor temp file became a symlink before publish (C18).
+        if let Err(err) = check_not_symlink(&self.final_path) {
             let _ = fs::remove_file(&self.temp_path);
-            return Err(SafetyError::SymlinkAtDestination {
-                path: self.final_path.clone(),
-            });
+            return Err(err);
         }
 
         let temp_meta = fs::symlink_metadata(&self.temp_path)?;
@@ -267,27 +240,26 @@ impl Drop for AtomicReceiverFile {
     }
 }
 
-// Only Unix can fail here; the signature stays the same on every platform.
-#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
-pub(crate) fn apply_safe_permissions(file: &File) -> Result<(), SafetyError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+fn is_hard_link_unsupported(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::Unsupported {
+        return true;
     }
-    #[cfg(not(unix))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let _ = file;
-    }
-    Ok(())
-}
-
-pub(crate) fn map_dir_err(err: io::Error, dir: &Path) -> SafetyError {
-    if err.kind() == io::ErrorKind::PermissionDenied {
-        SafetyError::DestinationReadOnly {
-            path: dir.to_path_buf(),
+        if let Some(errno) = rustix::io::Errno::from_io_error(err)
+            && (errno == rustix::io::Errno::OPNOTSUPP
+                || errno == rustix::io::Errno::NOSYS
+                || errno == rustix::io::Errno::NOTSUP
+                || errno == rustix::io::Errno::MLINK)
+        {
+            return true;
         }
-    } else {
-        SafetyError::Io(err)
     }
+    #[cfg(windows)]
+    {
+        if matches!(err.raw_os_error(), Some(1 | 50)) {
+            return true;
+        }
+    }
+    false
 }

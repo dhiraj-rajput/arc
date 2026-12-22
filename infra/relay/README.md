@@ -70,6 +70,19 @@ the same with a security group and an Elastic IP.
    issues it). `docker logs arc-iroh-relay` on the VM shows certificate and listener messages.
 7. **Repeat for the second region** with its own name; use a different token or the same one.
 
+### Oracle Cloud Always Free (alternative)
+
+Oracle Cloud Infrastructure (OCI) offers Always Free compute instances (up to 4 Ampere ARM OCPUs,
+24 GB RAM, and 10 TB/month outbound data transfer) that are well suited to running a low-cost relay:
+
+1. Create an Ubuntu 24.04 VM (`VM.Standard.A1.Flex` or `VM.Standard.E2.1.Micro`) with a reserved
+   public IPv4 address (and optional IPv6).
+2. Add ingress rules for `80/tcp`, `443/tcp`, and `7842/udp` in the VCN Security List **and** allow
+   them in the instance's `iptables`/`ufw` rules (OCI Ubuntu images block non-SSH ports in host
+   `iptables` by default).
+3. Point your DNS `A` (and `AAAA`) record at the reserved IP, copy this folder to the VM, and run
+   `sudo ./bootstrap-vm.sh --hostname <host> --contact <email> --bandwidth-mbps 500 --concurrent 8`.
+
 ### Any other VPS
 
 Same steps: any Linux VPS with a static public IPv4 address, ports 80/tcp, 443/tcp and 7842/udp

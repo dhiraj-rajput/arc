@@ -17,6 +17,7 @@ arc-proto.workspace = true
 arc-safety.workspace = true
 arc-storage.workspace = true
 blake3.workspace = true
+rand.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 

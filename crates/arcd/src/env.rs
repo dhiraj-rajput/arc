@@ -1,26 +1,53 @@
 //! Environment directory resolution (`I13`) and root/system-directory safety guards (`I12`).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use tracing::warn;
 
+/// Lexically normalizes `path` by collapsing `.` and `..` segments without touching the filesystem.
+#[must_use]
+pub fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
 /// Checks whether the current process is running as root/UID 0 (`I12`) and validates `data_dir`
-/// against system directories.
+/// against system directories before any filesystem mutation occurs.
 pub fn enforce_root_and_dir_policy(data_dir: &Path) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
+        let normalized = resolve_lexical_abs(data_dir);
         if is_running_as_root() {
             warn!(
                 uid = 0,
-                data_dir = %data_dir.display(),
+                data_dir = %normalized.display(),
                 "running arcd as root is discouraged; refusing to write into system directories by default"
             );
-            if is_system_directory(data_dir) {
+            if is_system_directory(&normalized) {
                 bail!(
                     "refusing to use system directory `{}` while running as root (pass an explicit non-system --data-dir)",
-                    data_dir.display()
+                    normalized.display()
                 );
             }
         }
@@ -38,21 +65,30 @@ pub fn resolve_data_dir(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
 }
 
 /// Resolves and initializes the writable daemon data directory using a custom environment lookup.
+///
+/// Always normalizes `data_dir` lexically and enforces root/system-directory policy BEFORE
+/// mutating directory permissions or writing probe files.
 pub fn resolve_data_dir_with(
     explicit: Option<&Path>,
     env_get: impl Fn(&str) -> Option<String>,
 ) -> anyhow::Result<PathBuf> {
     if let Some(dir) = explicit {
-        ensure_writable_dir(dir).with_context(|| {
-            format!("failed to prepare explicit --data-dir `{}`", dir.display())
+        let normalized = normalize_lexical(dir);
+        enforce_root_and_dir_policy(&normalized)?;
+        ensure_writable_dir(&normalized).with_context(|| {
+            format!(
+                "failed to prepare explicit --data-dir `{}`",
+                normalized.display()
+            )
         })?;
-        return Ok(dir.to_path_buf());
+        return Ok(normalized);
     }
 
     if let Some(env_dir) = env_get("ARC_DATA_DIR") {
         let trimmed = env_dir.trim();
         if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
+            let p = normalize_lexical(Path::new(trimmed));
+            enforce_root_and_dir_policy(&p)?;
             ensure_writable_dir(&p)
                 .with_context(|| format!("failed to prepare ARC_DATA_DIR `{}`", p.display()))?;
             return Ok(p);
@@ -61,11 +97,13 @@ pub fn resolve_data_dir_with(
 
     let primary = primary_data_dir_candidate(&env_get);
     if let Some(candidate) = primary {
-        match ensure_writable_dir(&candidate) {
-            Ok(()) => return Ok(candidate),
+        let normalized = normalize_lexical(&candidate);
+        enforce_root_and_dir_policy(&normalized)?;
+        match ensure_writable_dir(&normalized) {
+            Ok(()) => return Ok(normalized),
             Err(err) => {
                 warn!(
-                    path = %candidate.display(),
+                    path = %normalized.display(),
                     error = %err,
                     "primary data directory unavailable or read-only; falling back to temp directory"
                 );
@@ -77,7 +115,8 @@ pub fn resolve_data_dir_with(
         );
     }
 
-    let fallback = temp_fallback_data_dir(&env_get);
+    let fallback = normalize_lexical(&temp_fallback_data_dir(&env_get));
+    enforce_root_and_dir_policy(&fallback)?;
     ensure_writable_dir(&fallback).with_context(|| {
         format!(
             "failed to prepare fallback data dir `{}`",
@@ -204,15 +243,58 @@ pub fn is_running_as_root() -> bool {
 }
 
 #[cfg(unix)]
+fn resolve_lexical_abs(dir: &Path) -> PathBuf {
+    if dir.is_absolute() {
+        normalize_lexical(dir)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        normalize_lexical(&cwd.join(dir))
+    } else {
+        normalize_lexical(dir)
+    }
+}
+
+#[cfg(unix)]
 fn is_system_directory(dir: &Path) -> bool {
     const SYSTEM_PREFIXES: &[&str] = &[
         "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/sys", "/proc", "/dev",
         "/var/lib",
     ];
-    if dir == Path::new("/") {
+    let normalized = normalize_lexical(dir);
+    if normalized == Path::new("/") {
         return true;
     }
     SYSTEM_PREFIXES
         .iter()
-        .any(|prefix| dir.starts_with(Path::new(prefix)))
+        .any(|prefix| normalized.starts_with(Path::new(prefix)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_lexical_collapses_parent_segments() {
+        assert_eq!(
+            normalize_lexical(Path::new("/tmp/../etc/arc")),
+            PathBuf::from("/etc/arc")
+        );
+        assert_eq!(
+            normalize_lexical(Path::new("/var/lib/arc/..")),
+            PathBuf::from("/var/lib")
+        );
+        assert_eq!(normalize_lexical(Path::new("/../..")), PathBuf::from("/"));
+        assert_eq!(
+            normalize_lexical(Path::new("a/./b/../c")),
+            PathBuf::from("a/c")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_directory_check_catches_parent_traversal() {
+        assert!(is_system_directory(Path::new("/tmp/../etc/arc")));
+        assert!(is_system_directory(Path::new("/var/lib/arc/..")));
+        assert!(is_system_directory(Path::new("/")));
+        assert!(!is_system_directory(Path::new("/tmp/arc-data")));
+    }
 }

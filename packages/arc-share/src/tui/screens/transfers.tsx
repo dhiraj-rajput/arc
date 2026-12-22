@@ -1,61 +1,65 @@
 import { Box, Text, useInput } from "ink";
 import { useState } from "react";
 import { formatBytes, formatEta, percent } from "../../format.js";
+import { errMessage, isTransferTerminal } from "../../runtime.js";
 import { useSelection } from "../list-keys.js";
 import type { ScreenProps } from "../types.js";
-import { Bar, clean, Empty, Row } from "../widgets.js";
+import { Bar, clean, Empty, Row, ScrollHint, useViewport } from "../widgets.js";
 
-const FINISHED = ["complete", "failed", "cancelled"];
-
-export function TransfersScreen({ snapshot, conn, active, say, refresh, playGame }: ScreenProps) {
+export function TransfersScreen({ snapshot, conn, say, refresh, playGame }: ScreenProps) {
   const { transfers, loaded } = snapshot;
-  const selected = useSelection(transfers.length, active);
+  const selected = useSelection(transfers.length, true);
   const [confirmCancel, setConfirmCancel] = useState<string | undefined>();
   const current = transfers[selected];
+  const view = useViewport(transfers.length, selected, 4);
 
   const control = async (method: "pause" | "resume" | "cancel", transferId: string) => {
     try {
       await conn.call(method, { transferId });
       say(`${method} sent for ${transferId.slice(0, 8)}`);
     } catch (err) {
-      say(`${method} failed: ${err instanceof Error ? err.message : String(err)}`);
+      say(`${method} failed: ${errMessage(err)}`);
     }
     refresh();
   };
 
-  useInput(
-    (input) => {
-      if (input === "g") {
-        playGame();
-        return;
-      }
-      if (!current) {
-        return;
-      }
-      if (input !== "x") {
+  useInput((input) => {
+    if (input === "g") {
+      playGame("dino");
+      return;
+    }
+    if (input === "s") {
+      playGame("snake");
+      return;
+    }
+    if (!current) {
+      return;
+    }
+    if (input !== "x") {
+      setConfirmCancel(undefined);
+    }
+    if (input === "p" && !isTransferTerminal(current.state)) {
+      void control(current.state === "paused" ? "resume" : "pause", current.transferId);
+    } else if (input === "x" && !isTransferTerminal(current.state)) {
+      if (confirmCancel === current.transferId) {
         setConfirmCancel(undefined);
+        void control("cancel", current.transferId);
+      } else {
+        setConfirmCancel(current.transferId);
+        say("Press x again to cancel this transfer.");
       }
-      if (input === "p" && !FINISHED.includes(current.state)) {
-        void control(current.state === "paused" ? "resume" : "pause", current.transferId);
-      } else if (input === "x" && !FINISHED.includes(current.state)) {
-        if (confirmCancel === current.transferId) {
-          setConfirmCancel(undefined);
-          void control("cancel", current.transferId);
-        } else {
-          setConfirmCancel(current.transferId);
-          say("Press x again to cancel this transfer.");
-        }
-      }
-    },
-    { isActive: active },
-  );
+    }
+  });
 
   if (transfers.length === 0) {
     return <Empty loaded={loaded} text="Nothing is being transferred." />;
   }
+  const visible = transfers.slice(view.start, view.end);
   return (
     <Box flexDirection="column">
-      {transfers.map((transfer, index) => {
+      <ScrollHint count={view.above} direction="up" />
+      {visible.map((transfer, offset) => {
+        const index = view.start + offset;
         const pct = percent(transfer.bytesTransferred, transfer.totalBytes);
         const details = [
           transfer.route ? clean(transfer.route) : undefined,
@@ -90,6 +94,7 @@ export function TransfersScreen({ snapshot, conn, active, say, refresh, playGame
           </Box>
         );
       })}
+      <ScrollHint count={view.below} direction="down" />
     </Box>
   );
 }

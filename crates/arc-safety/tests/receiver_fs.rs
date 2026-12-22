@@ -215,3 +215,124 @@ fn atomic_receiver_file_verifies_blake3_and_publishes_atomically() {
     };
     assert!(!drop_temp.exists());
 }
+
+#[test]
+fn sanitize_component_never_exceeds_255_bytes_after_escaping_and_prefix() {
+    let inputs = [
+        format!("{}{}", "a".repeat(240), "....."),
+        format!("{}{}", "a".repeat(239), "     "),
+        format!("CON.{}", "a".repeat(250)),
+        format!("NUL.{}", "x".repeat(238)),
+        format!("{}x", ".".repeat(300)),
+        format!("{}...{}", "a".repeat(238), "b".repeat(20)),
+        ":".repeat(200),
+    ];
+
+    for raw in inputs {
+        let sanitized = sanitize_component(&raw);
+        assert!(
+            sanitized.len() <= 255,
+            "sanitized len {} > 255 for input len {}",
+            sanitized.len(),
+            raw.len()
+        );
+        assert_ne!(sanitized, "");
+        assert!(
+            !sanitized.ends_with('.') && !sanitized.ends_with(' '),
+            "trailing dot/space survived in {sanitized:?}"
+        );
+    }
+}
+
+#[test]
+fn concurrent_atomic_receiver_files_same_hash_use_distinct_temp_paths() {
+    let dir = TempDir::new().unwrap();
+    let data = b"identical content";
+    let hash = *blake3::hash(data).as_bytes();
+    let len = u64::try_from(data.len()).unwrap();
+
+    let mut r1 =
+        AtomicReceiverFile::create(&dir.path().join("a.bin"), len, hash, |_| Ok(1_000_000))
+            .unwrap();
+    let mut r2 =
+        AtomicReceiverFile::create(&dir.path().join("b.bin"), len, hash, |_| Ok(1_000_000))
+            .unwrap();
+    assert_ne!(r1.temp_path(), r2.temp_path());
+
+    r1.write_chunk(data).unwrap();
+    r2.write_chunk(data).unwrap();
+    assert_eq!(r1.commit().unwrap(), dir.path().join("a.bin"));
+    assert_eq!(r2.commit().unwrap(), dir.path().join("b.bin"));
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_keep_both_handles_dangling_symlinks_without_loop_or_overwrite() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let data = b"keep-both payload";
+    let hash = *blake3::hash(data).as_bytes();
+    let len = u64::try_from(data.len()).unwrap();
+
+    // Case 1: existing regular file + dangling symlink at "(1)" must skip "(1)" and publish "(2)".
+    let wanted = dir.path().join("photo.jpg");
+    fs::write(&wanted, b"existing").unwrap();
+    let dangling_one = dir.path().join("photo (1).jpg");
+    symlink(dir.path().join("nonexistent-target"), &dangling_one).unwrap();
+
+    let mut recv = AtomicReceiverFile::create(&wanted, len, hash, |_| Ok(1_000_000)).unwrap();
+    recv.write_chunk(data).unwrap();
+    let published = recv.commit_keep_both(&wanted).unwrap();
+    assert_eq!(published, dir.path().join("photo (2).jpg"));
+    assert_eq!(fs::read(&published).unwrap(), data);
+    assert!(
+        fs::symlink_metadata(&dangling_one)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    // Case 2: dangling symlink planted directly at destination after create() -> SymlinkAtDestination.
+    let race = dir.path().join("race.jpg");
+    let mut recv2 = AtomicReceiverFile::create(&race, len, hash, |_| Ok(1_000_000)).unwrap();
+    recv2.write_chunk(data).unwrap();
+    symlink(dir.path().join("nowhere"), &race).unwrap();
+    let err = recv2.commit_keep_both(&race).unwrap_err();
+    assert!(matches!(err, SafetyError::SymlinkAtDestination { .. }));
+}
+
+#[test]
+fn atomic_receiver_getters_write_trait_and_mismatch_errors() {
+    use std::io::Write as _;
+
+    let dir = TempDir::new().unwrap();
+    let data = b"hello atomic";
+    let hash = *blake3::hash(data).as_bytes();
+    let len = u64::try_from(data.len()).unwrap();
+
+    // Size mismatch on commit_keep_both
+    let dst_short = dir.path().join("short.bin");
+    let mut short_f = AtomicReceiverFile::create(&dst_short, len, hash, |_| Ok(1_000_000)).unwrap();
+    assert_eq!(short_f.final_path(), dst_short);
+    assert_eq!(short_f.bytes_written(), 0);
+    short_f.write_all(b"hi").unwrap();
+    short_f.flush().unwrap();
+    assert_eq!(short_f.bytes_written(), 2);
+    assert!(matches!(
+        short_f.commit_keep_both(&dst_short),
+        Err(SafetyError::SizeMismatch {
+            expected: 12,
+            actual: 2
+        })
+    ));
+
+    // Hash mismatch on commit
+    let dst_bad = dir.path().join("badhash.bin");
+    let mut bad_f = AtomicReceiverFile::create(&dst_bad, len, hash, |_| Ok(1_000_000)).unwrap();
+    bad_f.write_all(b"HELLO ATOMIC").unwrap();
+    assert!(matches!(
+        bad_f.commit(),
+        Err(SafetyError::HashMismatch { .. })
+    ));
+}

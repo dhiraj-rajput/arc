@@ -1,9 +1,10 @@
-//! Size-capped blob downloads with live progress.
+//! Size-capped blob downloads with live progress and positive-progress idle deadlines.
 //!
 //! The sender declares how large a share is before the receiver agrees to it, so a download
 //! that grows past that declaration is aborted. Dropping the future also aborts the download,
 //! which is what lets cancel and pause interrupt a transfer.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use iroh_blobs::HashAndFormat;
@@ -13,16 +14,16 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use super::fetch::FetchContext;
 use crate::error::TransportError;
-use crate::path_telemetry::{path_telemetry, record_endpoint_telemetry};
+use crate::telemetry::{path_telemetry, record_endpoint_telemetry};
 
-/// Longest silence tolerated while connecting or between progress reports.
+/// Longest silence tolerated while connecting or between positive-byte progress reports.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How often the caller hears how far a download is and which route it uses.
 const REPORT_EVERY: Duration = Duration::from_millis(500);
 
 /// Protocol overhead tolerated above the declared payload size.
-const BASE_SLACK_BYTES: u64 = 1024 * 1024;
+pub(super) const BASE_SLACK_BYTES: u64 = 1024 * 1024;
 /// Additional allowance per file for hash-sequence and file-name metadata.
 const PER_FILE_SLACK_BYTES: u64 = 4 * 1024;
 
@@ -47,12 +48,26 @@ async fn report(ctx: &FetchContext<'_>, peer_id: iroh::EndpointId, received: u64
     (ctx.progress)(received);
 }
 
+/// Downloads `content` from `peer_id` enforcing `max_bytes`, returning bytes received.
 pub(super) async fn download_capped(
     ctx: &FetchContext<'_>,
     content: HashAndFormat,
     peer_id: iroh::EndpointId,
     max_bytes: u64,
-) -> Result<(), TransportError> {
+) -> Result<u64, TransportError> {
+    let budget = AtomicU64::new(0);
+    download_capped_shared(ctx, content, peer_id, &budget, max_bytes).await
+}
+
+/// Downloads `content` from `peer_id` while enforcing a shared cumulative `total_cap` across
+/// concurrent blob downloads via `shared_received`.
+pub(super) async fn download_capped_shared(
+    ctx: &FetchContext<'_>,
+    content: HashAndFormat,
+    peer_id: iroh::EndpointId,
+    shared_received: &AtomicU64,
+    total_cap: u64,
+) -> Result<u64, TransportError> {
     let failed = |detail: String| TransportError::Blobs(format!("download failed: {detail}"));
     let stalled = || {
         TransportError::Stream(format!(
@@ -77,14 +92,20 @@ pub(super) async fn download_capped(
         tokio::select! {
             item = progress.next() => {
                 let Some(item) = item else { break };
-                idle_deadline = next_idle_deadline();
                 match item {
-                    DownloadProgressItem::Progress(bytes) if bytes > max_bytes => {
-                        return Err(failed(format!(
-                            "sender is serving more than it declared (limit {max_bytes} bytes)"
-                        )));
+                    DownloadProgressItem::Progress(bytes) if bytes > received => {
+                        let delta = bytes.saturating_sub(received);
+                        let cumulative = shared_received
+                            .fetch_add(delta, Ordering::Relaxed)
+                            .saturating_add(delta);
+                        if cumulative > total_cap {
+                            return Err(failed(format!(
+                                "sender is serving more than it declared (limit {total_cap} bytes)"
+                            )));
+                        }
+                        received = bytes;
+                        idle_deadline = next_idle_deadline();
                     }
-                    DownloadProgressItem::Progress(bytes) => received = bytes,
                     DownloadProgressItem::Error(err) => return Err(failed(err.to_string())),
                     DownloadProgressItem::DownloadError => {
                         return Err(failed("peer could not provide the content".to_owned()));
@@ -92,10 +113,12 @@ pub(super) async fn download_capped(
                     _ => {}
                 }
             }
-            _ = tick.tick() => report(ctx, peer_id, received).await,
+            _ = tick.tick() => {
+                report(ctx, peer_id, shared_received.load(Ordering::Relaxed)).await;
+            }
             () = tokio::time::sleep_until(idle_deadline) => return Err(stalled()),
         }
     }
-    report(ctx, peer_id, received).await;
-    Ok(())
+    report(ctx, peer_id, shared_received.load(Ordering::Relaxed)).await;
+    Ok(received)
 }

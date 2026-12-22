@@ -1,4 +1,4 @@
-//! Sender-side blob staging.
+//! Sender-side blob staging and tag revocation.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -35,7 +35,8 @@ pub(crate) async fn send_file_blobs(
         return Err(TransportError::Safety(SafetyError::EmptySelection));
     }
 
-    if regular.len() == 1 {
+    // Only use raw single-blob format when there are NO empty directories to preserve.
+    if regular.len() == 1 && empty_dirs.is_empty() {
         let single = &regular[0];
         let tt = stage_single_blob(sender_store, hash_store.as_deref(), &single.abs_path).await?;
         sender_store
@@ -56,8 +57,8 @@ pub(crate) async fn send_file_blobs(
         });
     }
 
-    // Multi-file transfer: import with bounded concurrency (`MAX_CONCURRENT_SMALL_IMPORTS = 32`)
-    // and bundle into a persistent `Collection`.
+    // Multi-file (or single-file + empty-dirs) transfer: import with bounded concurrency
+    // (`MAX_CONCURRENT_SMALL_IMPORTS = 32`) and bundle into a persistent `Collection`.
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_SMALL_IMPORTS));
     let mut in_flight = FuturesUnordered::new();
     let mut staged = Vec::with_capacity(regular.len());
@@ -143,6 +144,37 @@ pub(crate) async fn send_file_blobs(
         file_count,
         primary_name,
     })
+}
+
+/// Deletes all persistent tags in `store` pointing at `root_hash` so `iroh-blobs` GC can reclaim
+/// disk space when a share is cancelled or a receive completes.
+pub(crate) async fn delete_tags_for_hash(
+    store: &FsStore,
+    root_hash: [u8; 32],
+) -> Result<(), TransportError> {
+    let target = Hash::from_bytes(root_hash);
+    let stream = store
+        .tags()
+        .list()
+        .await
+        .map_err(|e| TransportError::Blobs(format!("failed to list blob tags: {e}")))?;
+    tokio::pin!(stream);
+    let mut matching_names = Vec::new();
+    while let Some(item) = stream.next().await {
+        let info =
+            item.map_err(|e| TransportError::Blobs(format!("failed to read blob tag entry: {e}")))?;
+        if info.hash == target {
+            matching_names.push(info.name);
+        }
+    }
+    for name in matching_names {
+        store
+            .tags()
+            .delete(name)
+            .await
+            .map_err(|e| TransportError::Blobs(format!("failed to delete blob tag: {e}")))?;
+    }
+    Ok(())
 }
 
 pub(super) async fn stage_single_blob(

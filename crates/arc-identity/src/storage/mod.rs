@@ -6,12 +6,14 @@ mod files;
 mod memory;
 mod os_keyring;
 
-use crate::error::IdentityError;
-use crate::keys::{DeviceKeypair, IdentityKeypair};
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
 use tracing::warn;
+
+use crate::error::IdentityError;
+use crate::keys::{DeviceKeypair, IdentityKeypair};
 
 pub use age_file::AgeFileKeyStore;
 pub use files::check_keyfile_permissions;
@@ -102,14 +104,10 @@ pub fn open_key_storage(
         )?));
     }
 
+    let marker = data_dir.join(KEYRING_MARKER_FILENAME);
     if prefer_keyring {
-        let ns = blake3::hash(data_dir.to_string_lossy().as_bytes())
-            .to_hex()
-            .chars()
-            .take(16)
-            .collect::<String>();
+        let ns = keyring_namespace(data_dir);
         let keyring = OsKeyringStore::new(ns);
-        let marker = data_dir.join(KEYRING_MARKER_FILENAME);
         match keyring.probe_available() {
             Ok(()) => {
                 fs::create_dir_all(data_dir)?;
@@ -125,6 +123,12 @@ pub fn open_key_storage(
             }
             Err(_) => {}
         }
+    } else if marker.exists() {
+        return Err(IdentityError::Keyring(
+            "this identity is stored in the OS keyring (identity.keyring marker present), \
+             but keyring storage was disabled"
+                .to_owned(),
+        ));
     }
 
     let pass = resolve_passphrase(data_dir, passphrase, allow_ephemeral_dev_passphrase)?;
@@ -132,6 +136,32 @@ pub fn open_key_storage(
         keyfile_path,
         pass,
     )?))
+}
+
+fn keyring_namespace(data_dir: &Path) -> String {
+    let canonical = canonicalize_best_effort(data_dir);
+    let raw = canonical.to_string_lossy();
+    #[cfg(windows)]
+    let normalized = raw.to_ascii_lowercase();
+    #[cfg(not(windows))]
+    let normalized = raw;
+    blake3::hash(normalized.as_bytes())
+        .to_hex()
+        .chars()
+        .take(16)
+        .collect()
+}
+
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(canon_parent) = fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    path.to_path_buf()
 }
 
 fn resolve_passphrase(

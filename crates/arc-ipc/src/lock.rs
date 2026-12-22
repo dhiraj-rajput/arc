@@ -23,10 +23,7 @@ impl InstanceLock {
         if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-            }
+            tighten_owned_parent_dir(parent)?;
         }
 
         let mut file = OpenOptions::new()
@@ -66,6 +63,19 @@ impl InstanceLock {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+#[cfg(unix)]
+fn tighten_owned_parent_dir(parent: &Path) -> Result<(), IpcError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let meta = fs::symlink_metadata(parent)?;
+    let my_uid = crate::platform_ipc::current_unix_uid()?;
+    // Never blindly chmod symlinks or shared parent directories owned by another user (e.g. /tmp).
+    if !meta.file_type().is_symlink() && meta.is_dir() && meta.uid() == my_uid {
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 impl Drop for InstanceLock {

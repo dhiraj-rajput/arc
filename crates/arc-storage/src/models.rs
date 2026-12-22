@@ -4,9 +4,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bitfield::RangeBitfield;
-use crate::error::StorageError;
-
 /// Persisted state for an active or paused resumable transfer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeRecord {
@@ -20,11 +17,14 @@ pub struct ResumeRecord {
     pub file_name: String,
     /// Expected final byte length of the destination file.
     pub total_bytes: u64,
-    /// Fixed chunk size in bytes used for the bitfield.
+    /// Legacy v2 chunk size field kept for `redb` compatibility.
+    #[serde(default)]
     pub chunk_size: u64,
-    /// Total number of chunks covered by `bitfield_bytes`.
+    /// Legacy v2 chunk count field kept for `redb` compatibility.
+    #[serde(default)]
     pub chunk_count: u64,
-    /// Serialized [`RangeBitfield`] bytes.
+    /// Legacy v2 serialized bitfield bytes kept for `redb` compatibility.
+    #[serde(default)]
     pub bitfield_bytes: Vec<u8>,
     /// Temporary `.partial` file path inside `.arc-tmp`.
     pub temp_path: PathBuf,
@@ -43,19 +43,6 @@ pub struct ResumeRecord {
     /// The folder the download is published into, used when it is restarted.
     #[serde(default)]
     pub out_dir: Option<PathBuf>,
-}
-
-impl ResumeRecord {
-    /// Decodes the embedded [`RangeBitfield`].
-    pub fn bitfield(&self) -> Result<RangeBitfield, StorageError> {
-        RangeBitfield::from_bytes(self.chunk_count, &self.bitfield_bytes)
-    }
-
-    /// Encodes and stores `bitfield` into this record.
-    pub fn set_bitfield(&mut self, bitfield: &RangeBitfield) {
-        self.chunk_count = bitfield.chunk_count();
-        self.bitfield_bytes = bitfield.to_bytes();
-    }
 }
 
 /// Terminal outcome recorded in transfer history.

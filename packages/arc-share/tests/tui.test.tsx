@@ -10,7 +10,7 @@ import type { IpcConnectionLike } from "../src/runtime.js";
 import { App } from "../src/tui/app.js";
 
 const ESC = String.fromCharCode(27);
-const ANSI = new RegExp(ESC + "[[0-9;?]*[A-Za-z]", "g");
+const ANSI = new RegExp(`${ESC}[[0-9;?]*[A-Za-z]`, "g");
 
 class FakeStdout extends EventEmitter {
   columns = 100;
@@ -42,6 +42,7 @@ function fakeStdin() {
 interface Call {
   method: string;
   params: unknown;
+  timeoutMs?: number | undefined;
 }
 
 function fakeDaemon(replies: Record<string, unknown>) {
@@ -51,8 +52,8 @@ function fakeDaemon(replies: Record<string, unknown>) {
     handshake: async () => {
       throw new Error("not used");
     },
-    call: async <T,>(method: string, params?: unknown) => {
-      calls.push({ method, params });
+    call: async <T,>(method: string, params?: unknown, timeoutMs?: number) => {
+      calls.push({ method, params, timeoutMs });
       const reply = replies[method];
       if (reply instanceof Error) {
         throw reply;
@@ -182,6 +183,7 @@ describe("terminal interface", () => {
     expect(ui.calls).toContainEqual({
       method: "offers.accept",
       params: { offerId: offer.offerId },
+      timeoutMs: 0,
     });
     expect(ui.stdout.text).toContain("Accepted");
   });
@@ -197,6 +199,7 @@ describe("terminal interface", () => {
     expect(ui.calls).toContainEqual({
       method: "cancel",
       params: { transferId: transfer.transferId },
+      timeoutMs: undefined,
     });
   });
 
@@ -208,6 +211,7 @@ describe("terminal interface", () => {
     expect(ui.calls).toContainEqual({
       method: "pause",
       params: { transferId: transfer.transferId },
+      timeoutMs: undefined,
     });
   });
 
@@ -307,6 +311,7 @@ describe("terminal interface", () => {
     expect(ui.calls).toContainEqual({
       method: "pair.confirm",
       params: { sessionId: "s1", accept: true },
+      timeoutMs: undefined,
     });
     expect(ui.stdout.text).toContain("Paired with @sam-1234");
   });
@@ -334,11 +339,13 @@ describe("terminal interface", () => {
     expect(ui.calls).toContainEqual({
       method: "pair.join",
       params: { code: "654321", peerEndpointId: "ab".repeat(32) },
+      timeoutMs: 0,
     });
     await ui.press("n");
     expect(ui.calls).toContainEqual({
       method: "pair.confirm",
       params: { sessionId: "s2", accept: false },
+      timeoutMs: undefined,
     });
     expect(ui.stdout.text).toContain("No contact was saved");
   });
@@ -367,6 +374,7 @@ describe("terminal interface", () => {
       expect(ui.calls).toContainEqual({
         method: "send",
         params: { paths: [path.join(dir, "a.txt")], to: "@maya-4F2A", note: "hello" },
+        timeoutMs: 0,
       });
       expect(ui.stdout.text).toContain("Sent to Maya");
     } finally {
@@ -382,7 +390,11 @@ describe("terminal interface", () => {
     await until(() => ui.stdout.text.includes("Send 1 item(s) to"));
     await ui.press("\r");
     await ui.press("\r");
-    expect(ui.calls).toContainEqual({ method: "send", params: { paths: ["/data/photos"] } });
+    expect(ui.calls).toContainEqual({
+      method: "send",
+      params: { paths: ["/data/photos"] },
+      timeoutMs: 0,
+    });
     expect(ui.stdout.text).toContain("arc1_abcdef");
   });
 
@@ -409,6 +421,7 @@ describe("terminal interface", () => {
     expect(ui.calls).toContainEqual({
       method: "offers.accept",
       params: { offerId: offer.offerId, selection: [0] },
+      timeoutMs: 0,
     });
   });
 
@@ -424,6 +437,7 @@ describe("terminal interface", () => {
     expect(ui.calls).toContainEqual({
       method: "config.set",
       params: { key: "ui.show-hidden", value: "true", expectedVersion: 3 },
+      timeoutMs: undefined,
     });
   });
 
@@ -446,8 +460,8 @@ describe("terminal interface", () => {
     expect(ui.stdout.text).toMatch(/[▀▄█]/);
   });
 
-  it("leaves for the Waiting Room when g is pressed on Transfers", async () => {
-    let played = 0;
+  it("leaves for the Waiting Room (dino on g, snake on s) from Transfers", async () => {
+    const played: string[] = [];
     const daemon = fakeDaemon({
       "transfers.list": { transfers: [transfer] },
       "offers.list": { offers: [] },
@@ -460,8 +474,8 @@ describe("terminal interface", () => {
       <App
         conn={daemon.conn}
         version="9.9.9"
-        onGame={() => {
-          played += 1;
+        onGame={(game) => {
+          played.push(game);
         }}
       />,
       {
@@ -475,8 +489,72 @@ describe("terminal interface", () => {
     await wait(100);
     stdin.write("3");
     await wait(60);
-    stdin.write("g");
+    stdin.write("s");
     await wait(80);
-    expect(played).toBe(1);
+    expect(played).toEqual(["snake"]);
+  });
+
+  it("fires doctor RPC exactly once when r is pressed", async () => {
+    const ui = show({
+      doctor: {
+        ok: true,
+        checks: [{ name: "relay", status: "ok", detail: "ok" }],
+      },
+    });
+    await until(() => ui.stdout.text.includes("Contacts (1)"));
+    await ui.press("8");
+    await until(() => ui.stdout.text.includes("relay"));
+    const initialCount = ui.calls.filter((c) => c.method === "doctor").length;
+    expect(initialCount).toBe(1);
+    await ui.press("r");
+    await wait(80);
+    expect(ui.calls.filter((c) => c.method === "doctor").length).toBe(2);
+  });
+
+  it("cancels pair.confirm retries cleanly when switching tabs and prevents y re-entrancy", async () => {
+    let confirmCalls = 0;
+    const ui = show({
+      "pair.join": {
+        sessionId: "s3",
+        peerHandle: "@alex-1111",
+        peerFingerprint: "00",
+        sasWords: ["oak", "sun", "map", "fog"],
+        status: "awaiting_sas",
+      },
+      "pair.confirm": () => {
+        confirmCalls += 1;
+        throw new Error("peer has not confirmed yet");
+      },
+    });
+    await until(() => ui.stdout.text.includes("Contacts (1)"));
+    await ui.press("6");
+    await ui.press("j");
+    await ui.press("123456");
+    await ui.press("\r");
+    await ui.press("ab".repeat(32));
+    await ui.press("\r");
+    await until(() => ui.stdout.text.includes("oak"));
+    // Rapid double-press of y only triggers one confirm flow.
+    await ui.press("y");
+    await ui.press("y");
+    expect(confirmCalls).toBe(1);
+    // Switch back to Home; pending retry timer must be cancelled and must not fire again.
+    await ui.press("1");
+    await wait(1_150);
+    expect(confirmCalls).toBe(1);
+    expect(ui.stdout.text).not.toContain("Waiting for the other device");
+  });
+
+  it("sanitizes untrusted fallback handles and daemon errors", async () => {
+    const ui = show({
+      "contacts.list": {
+        contacts: [{ ...contact, displayName: "", handle: "@evil\x1b[31m-1234" }],
+      },
+      "transfers.list": new Error("boom \x1b]0;title\x07err"),
+    });
+    await until(() => ui.stdout.text.includes("Daemon: boom"));
+    const raw = ui.stdout.frames.join("");
+    expect(raw).not.toContain("]0;title");
+    expect(ui.stdout.text).toContain("@evil-1234");
   });
 });

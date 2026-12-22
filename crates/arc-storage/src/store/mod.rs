@@ -6,7 +6,6 @@ mod maintenance;
 mod offers;
 mod resume;
 mod settings;
-mod throttle;
 
 use crate::error::StorageError;
 use crate::schema::{check_or_init_schema, preflight_read_only_schema};
@@ -17,7 +16,6 @@ use std::path::Path;
 use history::append_and_prune_history;
 pub use history::{MAX_HISTORY_AGE_SECS, MAX_HISTORY_ENTRIES};
 pub use maintenance::janitor_clean_tmp;
-pub use throttle::PersistThrottle;
 
 /// Persistent embedded `redb` store for Arc daemon state.
 #[derive(Debug)]

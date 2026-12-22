@@ -16,7 +16,19 @@ import {
   type Update,
 } from "./session.js";
 import { createSnake } from "./snake.js";
-import { detectRendererOptions, parseKeys, targetFps } from "./terminal.js";
+import { createKeyParser, detectRendererOptions, type Key, targetFps } from "./terminal.js";
+import {
+  enterTerminal,
+  formatRunStats,
+  restoreTerminal,
+  type TerminalInput,
+  type TerminalOutput,
+} from "./terminal-io.js";
+
+const ESC_FLUSH_MS = 35;
+
+export type GameName = "dino" | "snake";
+export type GameExitReason = "leave" | "quit-ui" | "summary";
 
 export interface PlayFlags {
   readonly ascii: boolean;
@@ -25,18 +37,22 @@ export interface PlayFlags {
   readonly dataDir: string;
   /** Leave `process.exitCode` alone; the caller is a larger program. */
   readonly embedded?: boolean;
+  readonly stdin?: TerminalInput;
+  readonly stdout?: TerminalOutput;
   /** Called once the game is on screen; feeds it transfer events. Returns how to stop. */
   readonly subscribe?: (send: (event: SessionEvent) => void) => () => void;
   /** The player chose to cancel the transfer from the pause menu. */
   readonly onCancelTransfer?: () => void;
 }
 
-function playLoop<S>(game: Game<S>, seed: number, flags: PlayFlags): Promise<void> {
-  let done: () => void = () => undefined;
-  const ended = new Promise<void>((resolve) => {
+function playLoop<S>(game: Game<S>, seed: number, flags: PlayFlags): Promise<GameExitReason> {
+  let done: (reason: GameExitReason) => void = () => undefined;
+  const ended = new Promise<GameExitReason>((resolve) => {
     done = resolve;
   });
-  const { stdin, stdout, env } = process;
+  const stdin: TerminalInput = flags.stdin ?? process.stdin;
+  const stdout: TerminalOutput = flags.stdout ?? process.stdout;
+  const { env } = process;
   const detected = detectRendererOptions(env, process.platform);
   const renderer = createFrameRenderer(flags.ascii ? { ...detected, unicode: false } : detected);
   const frameMs = 1000 / targetFps(env);
@@ -46,8 +62,10 @@ function playLoop<S>(game: Game<S>, seed: number, flags: PlayFlags): Promise<voi
   const warnings = loaded.warning ? [loaded.warning] : [];
 
   const canvas = createGameCanvas(game);
+  const keyParser = createKeyParser();
   let session = createSession(game, seed);
   let timer: NodeJS.Timeout | undefined;
+  let escTimer: NodeJS.Timeout | undefined;
   let last = performance.now();
   let nextFrame = last;
   let blocked = false;
@@ -136,8 +154,12 @@ function playLoop<S>(game: Game<S>, seed: number, flags: PlayFlags): Promise<voi
         send({ type: "transfer-failed", message: "Cancelled" });
       } else if (effect.type === "retry-transfer") {
         send({ type: "transfer-retried" });
+      } else if (effect.type === "quit-ui") {
+        finish(0, "quit-ui");
+      } else if (effect.type === "show-summary") {
+        finish(0, "summary");
       } else {
-        finish(0);
+        finish(0, "leave");
       }
     }
   }
@@ -166,14 +188,28 @@ function playLoop<S>(game: Game<S>, seed: number, flags: PlayFlags): Promise<voi
     return undefined;
   }
 
-  function onData(chunk: string): void {
-    for (const key of parseKeys(chunk)) {
+  function deliverKeys(keys: readonly Key[]): void {
+    for (const key of keys) {
       if (finished) return;
       send(simulated(key) ?? { type: "key", key });
     }
     // While ticking, the next frame shows the change; drawing here would exceed the frame rate.
     if (!isTicking(session)) draw();
     schedule();
+  }
+
+  function onData(chunk: string): void {
+    if (escTimer !== undefined) {
+      clearTimeout(escTimer);
+      escTimer = undefined;
+    }
+    deliverKeys(keyParser.feed(chunk));
+    if (!finished && keyParser.hasPending()) {
+      escTimer = setTimeout(() => {
+        escTimer = undefined;
+        if (!finished) deliverKeys(keyParser.flush());
+      }, ESC_FLUSH_MS);
+    }
   }
 
   function onResize(): void {
@@ -184,49 +220,40 @@ function playLoop<S>(game: Game<S>, seed: number, flags: PlayFlags): Promise<voi
     schedule();
   }
 
-  function restoreTerminal(): void {
-    stdin.setRawMode(false);
-    stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l");
-  }
+  const onExit = (): void => restoreTerminal(stdin, stdout);
 
-  function finish(code: number): void {
+  function finish(code: number, reason: GameExitReason): void {
     if (finished) return;
     finished = true;
     clearTimeout(timer);
+    clearTimeout(escTimer);
     stdin.off("data", onData);
     stdout.off("resize", onResize);
-    stdin.pause();
-    restoreTerminal();
-    process.off("exit", restoreTerminal);
+    stdin.pause?.();
+    restoreTerminal(stdin, stdout);
+    process.off("exit", onExit);
     process.off("SIGHUP", onSignal);
     process.off("SIGTERM", onSignal);
     unsubscribe?.();
     for (const warning of warnings) console.error(`warning: ${warning}`);
     if (flags.stats) {
-      const wall = performance.now() - startedAt;
+      const wallMs = performance.now() - startedAt;
       const cpu = process.cpuUsage(startedCpu);
       const cpuMs = (cpu.user + cpu.system) / 1000;
-      const fps = stats.tickingMs > 0 ? (stats.frames / stats.tickingMs) * 1000 : 0;
-      console.log(
-        `target ${1000 / frameMs} fps, drawn ${stats.frames} frames (${fps.toFixed(1)}/s of play), ` +
-          `${stats.bytes} bytes, CPU ${((cpuMs / wall) * 100).toFixed(2)}% of one core ` +
-          `over ${(wall / 1000).toFixed(1)} s (${(stats.tickingMs / 1000).toFixed(1)} s of play)`,
-      );
+      console.log(formatRunStats({ frameMs, ...stats, wallMs, cpuMs }));
     }
     if (!flags.embedded) process.exitCode = code;
-    done();
+    done(reason);
   }
 
   // Restores the terminal even if the game throws (docs/ARC-PLAN.md J10).
-  process.on("exit", restoreTerminal);
-  const onSignal = () => finish(0);
+  process.on("exit", onExit);
+  const onSignal = (): void => finish(0, "quit-ui");
   process.on("SIGHUP", onSignal);
   process.on("SIGTERM", onSignal);
-  stdin.setRawMode(true);
-  stdin.setEncoding("utf8");
+  enterTerminal(stdin, stdout);
   stdin.on("data", onData);
   stdout.on("resize", onResize);
-  stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J");
   send({ type: "resize", ...size() });
   draw();
   schedule();
@@ -239,19 +266,19 @@ function playLoop<S>(game: Game<S>, seed: number, flags: PlayFlags): Promise<voi
   return ended;
 }
 
-export type GameName = "dino" | "snake";
-
-/** Plays `name` until the player quits. */
+/** Plays `name` until the player quits or leaves. */
 export function playGame(
   name: GameName,
   options: Partial<PlayFlags> & { seed?: number; wrap?: boolean } = {},
-): Promise<void> {
+): Promise<GameExitReason> {
   const flags: PlayFlags = {
     ascii: options.ascii ?? false,
     simulate: options.simulate ?? false,
     stats: options.stats ?? false,
     dataDir: options.dataDir ?? (process.env.ARC_DATA_DIR || path.join(os.homedir(), ".arc")),
     ...(options.embedded === undefined ? {} : { embedded: options.embedded }),
+    ...(options.stdin ? { stdin: options.stdin } : {}),
+    ...(options.stdout ? { stdout: options.stdout } : {}),
     ...(options.subscribe ? { subscribe: options.subscribe } : {}),
     ...(options.onCancelTransfer ? { onCancelTransfer: options.onCancelTransfer } : {}),
   };

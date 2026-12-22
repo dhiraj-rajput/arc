@@ -1,6 +1,5 @@
 //! The device that types the code.
 
-use super::PakeProvider;
 use super::{
     CONFIRM_DOMAIN_INIT, CONFIRM_DOMAIN_RESP, CpaceRistrettoProvider, compute_confirm_mac,
     derive_sas_words,

@@ -1,5 +1,5 @@
 import type { JsonRpcNotification, OfferChangedEvent, TransferDoneEvent } from "./ipc-types.js";
-import type { IpcConnectionLike } from "./runtime.js";
+import { type IpcConnectionLike, isTransferActive } from "./runtime.js";
 
 /** What the game needs to hear; the same shapes as `SessionEvent` in arc-games. */
 export type GameEvent =
@@ -8,7 +8,8 @@ export type GameEvent =
   | { type: "transfer-complete" }
   | { type: "transfer-failed"; message: string };
 
-type GameName = "dino" | "snake";
+export type GameName = "dino" | "snake";
+export type GameExitReason = "leave" | "quit-ui" | "summary";
 
 interface GamesModule {
   playGame(
@@ -16,10 +17,12 @@ interface GamesModule {
     options: {
       embedded?: boolean;
       ascii?: boolean;
+      stdin?: NodeJS.ReadStream;
+      stdout?: NodeJS.WriteStream;
       subscribe?: (send: (event: GameEvent) => void) => () => void;
       onCancelTransfer?: () => void;
     },
-  ): Promise<void>;
+  ): Promise<GameExitReason>;
 }
 
 /** The games ship inside this package (`dist/games`); a source checkout finds the sibling package. */
@@ -60,13 +63,13 @@ export function gameEventsFrom(
     });
 }
 
-/** Cancels every transfer that is still running, for the game's "cancel transfer" choice. */
+/** Cancels every transfer that is still active, for the game's "cancel transfer" choice. */
 export async function cancelRunningTransfers(conn: IpcConnectionLike): Promise<void> {
   const list = await conn.call<{ transfers: Array<{ transferId: string; state: string }> }>(
     "transfers.list",
   );
   for (const transfer of list.transfers) {
-    if (["transferring", "queued", "paused"].includes(transfer.state)) {
+    if (isTransferActive(transfer.state)) {
       await conn.call("cancel", { transferId: transfer.transferId });
     }
   }

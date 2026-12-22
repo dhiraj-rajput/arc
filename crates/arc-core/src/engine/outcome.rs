@@ -1,20 +1,17 @@
 //! Values the engine returns to its callers.
 
-use crate::traits::OfferId;
 use std::path::PathBuf;
+
+use crate::traits::OfferId;
 
 /// High-level send outcome matching the daemon IPC contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendOutcomeState {
-    /// Payload transfer finished synchronously.
-    Completed,
     /// Ticket generated or offer queued/delivered for peer download.
     Queued,
-    /// Remote peer declined the offer.
-    Declined,
 }
 
-/// Result returned by [`ArcEngine::send`].
+/// Result returned by [`crate::ArcEngine::send`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendOutcome {
     /// Unique transfer/offer identifier in hex.
@@ -25,7 +22,7 @@ pub struct SendOutcome {
     pub state: SendOutcomeState,
 }
 
-/// Result returned by [`ArcEngine::get_by_ticket`] and [`ArcEngine::accept_offer`].
+/// Result returned by [`crate::ArcEngine::get_by_ticket`] and [`crate::ArcEngine::accept_offer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GetOutcome {
     /// Transfer identifier in hex.
@@ -38,7 +35,7 @@ pub struct GetOutcome {
     pub bytes_received: u64,
 }
 
-/// Result returned by [`ArcEngine::receive_offer`].
+/// Result returned by [`crate::ArcEngine::receive_offer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OfferAction {
     /// Offer entered the pending queue and notified listeners.
@@ -47,7 +44,7 @@ pub enum OfferAction {
     IgnoredDuplicate,
 }
 
-/// Result returned by [`ArcEngine::verify_received_file`] (`arc verify`).
+/// Result returned by [`crate::ArcEngine::verify_received_file`] (`arc verify`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyOutcome {
     /// File path verified on disk.

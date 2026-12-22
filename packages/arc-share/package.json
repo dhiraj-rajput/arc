@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "Fast, secure peer-to-peer file sharing over QUIC",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dhiraj-rajput/arc.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
@@ -17,7 +21,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('../arc-games/dist','dist/games',{recursive:true})\" && node -e \"const fs=require('node:fs');const p='dist/cli.js';let s=fs.readFileSync(p,'utf8');if(!s.startsWith('#!'))fs.writeFileSync(p,'#!/usr/bin/env node\\n'+s);fs.chmodSync(p,0o755);\""
+    "build": "tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.rmSync('dist/games',{recursive:true,force:true});fs.cpSync('../arc-games/dist','dist/games',{recursive:true,filter:(src)=>!src.endsWith('.d.ts')&&!src.endsWith('play.js')&&!src.endsWith('play.js.map')});\" && node -e \"const fs=require('node:fs');const p='dist/cli.js';let s=fs.readFileSync(p,'utf8');if(!s.startsWith('#!'))fs.writeFileSync(p,'#!/usr/bin/env node\\n'+s);fs.chmodSync(p,0o755);\""
   },
   "optionalDependencies": {
     "@arc-share/arcd-darwin-arm64": "0.1.0",

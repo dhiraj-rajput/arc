@@ -6,6 +6,7 @@ pub mod env;
 pub mod events;
 pub mod identity;
 mod inbound;
+mod janitor;
 mod pumps;
 pub mod rpc;
 mod server;
@@ -25,5 +26,6 @@ pub use server::run_daemon;
 pub use startup::{StartedDaemon, start_daemon, start_daemon_with_store};
 
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const PUMP_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 const TMP_JANITOR_MAX_AGE_SECS: u64 = 86_400;

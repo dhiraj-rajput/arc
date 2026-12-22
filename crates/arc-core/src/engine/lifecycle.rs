@@ -1,12 +1,14 @@
-//! State changes of offers and transfers, including pause and cancel.
+//! State changes of offers and transfers, including pause, cancel, and verification gates.
+
+use std::sync::Arc;
+
+use arc_safety::sanitize_display;
+use arc_storage::HistoryRecord;
 
 use super::{ArcEngine, DISPLAY_WIDTH_CAP, TrackedTransfer, TransferLifecycle};
 use crate::error::CoreError;
 use crate::state::{OfferRecord, OfferState};
 use crate::traits::{Clock, CoreEvent, DataPlane, EventSink, FetchResult, Fs, OfferId, Transport};
-use arc_safety::sanitize_display;
-use arc_storage::HistoryRecord;
-use std::sync::Arc;
 
 impl<T, D, C, F, E> ArcEngine<T, D, C, F, E>
 where
@@ -22,7 +24,18 @@ where
         next: OfferState,
     ) -> Result<OfferRecord, CoreError> {
         let now = self.clock.now_unix();
-        let result = self.lock_state().offers.transition(offer_id, next, now);
+        let result = {
+            let mut guard = self.lock_state();
+            let res = guard.offers.transition(offer_id, next, now);
+            let finished = match &res {
+                Ok(record) => record.state.is_terminal(),
+                Err(err) => matches!(err, CoreError::OfferExpired { .. }),
+            };
+            if finished {
+                guard.lan_only_offers.remove(offer_id);
+            }
+            res
+        };
         let finished = match &result {
             Ok(record) => record.state.is_terminal(),
             Err(err) => matches!(err, CoreError::OfferExpired { .. }),
@@ -31,6 +44,19 @@ where
             self.forget_pending_offer(offer_id);
         }
         result
+    }
+
+    /// Returns whether control messages for `offer_id` must enforce `lan_only`.
+    pub(super) fn offer_lan_only(&self, offer_id: &OfferId) -> bool {
+        if self.transport.is_lan_only() {
+            return true;
+        }
+        let guard = self.lock_state();
+        guard
+            .lan_only_offers
+            .get(offer_id)
+            .copied()
+            .unwrap_or(false)
     }
 
     pub(super) fn fail_offer(&self, offer_id: &OfferId, reason: &str) {
@@ -148,24 +174,49 @@ where
         });
     }
 
-    /// Marks a transfer whose files are all downloaded; it can no longer be paused or cancelled.
-    pub(super) fn enter_verifying(&self, transfer_id: &str, bytes_transferred: u64) {
-        self.advance_transfer(transfer_id, TransferLifecycle::Verifying, bytes_transferred);
-    }
-
-    pub(super) fn commit_transfer(&self, transfer_id: &str, bytes_received: u64) {
-        self.advance_transfer(transfer_id, TransferLifecycle::Completed, bytes_received);
-    }
-
-    pub(super) fn advance_transfer(&self, transfer_id: &str, state: TransferLifecycle, bytes: u64) {
+    /// Transitions an active transfer into `Verifying`, refusing if it was already cancelled or terminated.
+    pub(super) fn enter_verifying(
+        &self,
+        transfer_id: &str,
+        bytes_transferred: u64,
+    ) -> Result<(), CoreError> {
         let now_ms = self.clock.now_unix().saturating_mul(1000);
         let mut guard = self.lock_state();
         if let Some(entry) = guard.transfers.get_mut(transfer_id) {
-            entry.cancelled = false;
+            if entry.cancelled || entry.state == TransferLifecycle::Cancelled {
+                return Err(CoreError::Cancelled);
+            }
+            if entry.state.is_terminal() {
+                return Err(CoreError::InvalidStateTransition {
+                    offer_id: transfer_id.to_owned(),
+                    from: entry.state.label(),
+                    to: TransferLifecycle::Verifying.label(),
+                });
+            }
             entry.paused = false;
-            entry.state = state;
-            entry.bytes_transferred = bytes;
-            entry.estimator.record(bytes, entry.total_bytes, now_ms);
+            entry.state = TransferLifecycle::Verifying;
+            entry.bytes_transferred = bytes_transferred;
+            entry
+                .estimator
+                .record(bytes_transferred, entry.total_bytes, now_ms);
+        }
+        Ok(())
+    }
+
+    /// Commits a verified transfer to `Completed`, refusing to overwrite a cancelled/terminal transfer.
+    pub(super) fn commit_transfer(&self, transfer_id: &str, bytes_received: u64) {
+        let now_ms = self.clock.now_unix().saturating_mul(1000);
+        let mut guard = self.lock_state();
+        if let Some(entry) = guard.transfers.get_mut(transfer_id) {
+            if entry.cancelled || entry.state.is_terminal() {
+                return;
+            }
+            entry.paused = false;
+            entry.state = TransferLifecycle::Completed;
+            entry.bytes_transferred = bytes_received;
+            entry
+                .estimator
+                .record(bytes_received, entry.total_bytes, now_ms);
         }
     }
 

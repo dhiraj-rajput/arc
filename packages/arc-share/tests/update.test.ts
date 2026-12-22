@@ -49,11 +49,12 @@ describe("update module", () => {
     expect(isUpdateAvailable("0.2.0", "0.1.0")).toBe(false);
   });
 
-  it("rejects insecure non-loopback http registry URLs", () => {
+  it("rejects insecure non-loopback http registry URLs and accepts IPv4/IPv6 loopback", () => {
     expect(validateRegistryUrl("https://registry.npmjs.org/arc-share/latest")).toContain(
       "https://",
     );
     expect(validateRegistryUrl("http://127.0.0.1:4873/arc-share/latest")).toContain("127.0.0.1");
+    expect(validateRegistryUrl("http://[::1]:4873/arc-share/latest")).toContain("[::1]");
     expect(() => validateRegistryUrl("http://evil.example.com/pkg")).toThrow(/https:\/\//i);
   });
 

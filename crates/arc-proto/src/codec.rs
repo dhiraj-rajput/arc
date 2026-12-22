@@ -73,8 +73,14 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<WireMess
         Err(e) => return Err(ProtoError::Io(e)),
     }
 
-    let msg: WireMessage =
-        postcard::from_bytes(&buf).map_err(|e| ProtoError::Decode(e.to_string()))?;
+    let (msg, remainder): (WireMessage, &[u8]) =
+        postcard::take_from_bytes(&buf).map_err(|e| ProtoError::Decode(e.to_string()))?;
+    if !remainder.is_empty() {
+        return Err(ProtoError::Decode(format!(
+            "unexpected trailing {} byte(s) in wire frame",
+            remainder.len()
+        )));
+    }
     msg.validate()?;
     Ok(msg)
 }

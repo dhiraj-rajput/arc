@@ -9,7 +9,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 /// - Strips ANSI ESC/CSI/OSC/DCS/SOS/PM/APC sequences cleanly.
 /// - Strips remaining C0 (`\x00-\x1f`), DEL (`\x7f`), and C1 (`\u{80}-\u{9f}`) control chars.
 /// - Visibly escapes Unicode bidi controls (`U+202A..=U+202E`, `U+2066..=U+2069`) as `[U+XXXX]`.
-/// - Truncates by Unicode display width (`unicode-width`), appending `…` if truncated.
+/// - Truncates by Unicode display width (`unicode-width`) and a hard byte cap to prevent
+///   zero-width character denial-of-service, appending `…` if truncated.
 #[must_use]
 pub fn sanitize_display(input: &str, max_width: usize) -> String {
     sanitize_text_inner(input, max_width)
@@ -29,11 +30,12 @@ fn sanitize_text_inner(input: &str, max_width: usize) -> String {
         return String::new();
     }
 
-    // Stop scanning early once sanitized text already exceeds max_width with safe margin,
-    // keeping 1 MiB malicious inputs O(max_width).
-    let early_byte_limit = max_width.saturating_mul(4).saturating_add(64);
-    let mut cleaned = String::with_capacity(input.len().min(early_byte_limit));
+    // Hard byte cap prevents zero-width/combining-character DoS where display width stays 0.
+    let hard_byte_cap = max_width.saturating_mul(4).max(256);
+    let early_width_check_bytes = max_width.saturating_mul(4).saturating_add(16);
+    let mut cleaned = String::with_capacity(input.len().min(hard_byte_cap));
     let mut rest = input;
+    let mut hit_byte_cap = false;
 
     while let Some(ch) = rest.chars().next() {
         if ch == '\x1b' {
@@ -50,34 +52,57 @@ fn sanitize_text_inner(input: &str, max_width: usize) -> String {
             continue;
         }
         if is_bidi_control(ch) {
+            // `[U+XXXX]` is 8 ASCII bytes (or up to 10 for >4-hex codepoints).
+            if cleaned.len().saturating_add(8) > hard_byte_cap {
+                hit_byte_cap = true;
+                break;
+            }
             let _ = write!(&mut cleaned, "[U+{:04X}]", u32::from(ch));
         } else if !is_control_char(ch) {
+            if cleaned.len().saturating_add(ch.len_utf8()) > hard_byte_cap {
+                hit_byte_cap = true;
+                break;
+            }
             cleaned.push(ch);
         }
 
         rest = &rest[ch.len_utf8()..];
 
-        if cleaned.len() >= early_byte_limit && UnicodeWidthStr::width(cleaned.as_str()) > max_width
+        if cleaned.len() >= early_width_check_bytes
+            && UnicodeWidthStr::width(cleaned.as_str()) > max_width
         {
             break;
         }
     }
 
-    truncate_to_width(cleaned, max_width)
+    truncate_to_limits(cleaned, max_width, hard_byte_cap, hit_byte_cap)
 }
 
-fn truncate_to_width(cleaned: String, max_width: usize) -> String {
-    if UnicodeWidthStr::width(cleaned.as_str()) <= max_width {
+fn truncate_to_limits(
+    cleaned: String,
+    max_width: usize,
+    hard_byte_cap: usize,
+    hit_byte_cap: bool,
+) -> String {
+    if !hit_byte_cap
+        && cleaned.len() <= hard_byte_cap
+        && UnicodeWidthStr::width(cleaned.as_str()) <= max_width
+    {
         return cleaned;
     }
 
     let budget = max_width.saturating_sub(1);
+    let ellipsis_bytes = '…'.len_utf8();
+    let byte_budget = hard_byte_cap.saturating_sub(ellipsis_bytes);
     let mut used = 0usize;
     let mut out = String::with_capacity(max_width.min(cleaned.len()).saturating_add(4));
 
     for ch in cleaned.chars() {
         let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
         if used.saturating_add(cw) > budget {
+            break;
+        }
+        if out.len().saturating_add(ch.len_utf8()) > byte_budget {
             break;
         }
         out.push(ch);
@@ -87,7 +112,7 @@ fn truncate_to_width(cleaned: String, max_width: usize) -> String {
     // Guard against multi-codepoint sequences (e.g. ZWJ/VS16) whose combined width
     // exceeds the sum of individual codepoint widths.
     out.push('…');
-    while UnicodeWidthStr::width(out.as_str()) > max_width {
+    while UnicodeWidthStr::width(out.as_str()) > max_width || out.len() > hard_byte_cap {
         out.pop();
         if out.pop().is_none() {
             out.push('…');
@@ -95,7 +120,7 @@ fn truncate_to_width(cleaned: String, max_width: usize) -> String {
         }
         out.push('…');
     }
-    if UnicodeWidthStr::width(out.as_str()) > max_width {
+    if UnicodeWidthStr::width(out.as_str()) > max_width || out.len() > hard_byte_cap {
         out.clear();
     }
     out

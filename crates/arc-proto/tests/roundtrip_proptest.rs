@@ -55,7 +55,7 @@ fn wire_message_strategy() -> impl Strategy<Value = WireMessage> {
         );
 
     let reply_kind = prop_oneof![
-        proptest::option::of(proptest::collection::vec(any::<usize>(), 0..=64))
+        proptest::option::of(proptest::collection::vec(any::<u32>(), 0..=64))
             .prop_map(|selection| OfferReplyKind::Accept { selection }),
         bounded_str(MAX_NOTE_BYTES).prop_map(|reason| OfferReplyKind::Decline { reason }),
         Just(OfferReplyKind::Defer),

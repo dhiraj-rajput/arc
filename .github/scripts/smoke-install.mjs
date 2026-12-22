@@ -22,7 +22,7 @@ const env = {
       ? `\\\\.\\pipe\\arc-smoke-${path.basename(root)}`
       : path.join(root, "ipc", "arcd.sock"),
   ARC_DATA_DIR: path.join(root, "data"),
-  ARC_NO_UPDATE_NOTIFIER: "1",
+  ARC_NO_UPDATE_CHECK: "1",
   ARC_INSECURE_DEV_KEY: "1",
 };
 // The point is to resolve the binary from the installed platform package.

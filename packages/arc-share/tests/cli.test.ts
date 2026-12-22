@@ -857,7 +857,7 @@ describe("Phase 3: --force-relay, --relay-url, doctor --peer, and route.changed 
       stdout: out.stream,
       stderr: createCaptureStream().stream,
       isTTY: true,
-      env: { ARC_NO_UPDATE_NOTIFIER: "1" },
+      env: { ARC_NO_UPDATE_CHECK: "1" },
       connectIpc: async () => fakeIpc,
       ask: async () => answers.shift() ?? "q",
     });
@@ -897,7 +897,7 @@ describe("live transfer progress", () => {
       stdout: out.stream,
       stderr: createCaptureStream().stream,
       isTTY,
-      env: { NO_UPDATE_NOTIFIER: "1" },
+      env: { ARC_NO_UPDATE_CHECK: "1" },
       connectIpc: async () => fakeIpc,
     });
     expect(code).toBe(EXIT_CODES.OK);
@@ -946,7 +946,7 @@ describe("arc send --wait", () => {
       stdout: out.stream,
       stderr: createCaptureStream().stream,
       isTTY: false,
-      env: { NO_UPDATE_NOTIFIER: "1" },
+      env: { ARC_NO_UPDATE_CHECK: "1" },
       connectIpc: async () => fakeIpc,
     });
     return { code, text: out.text() };
@@ -972,5 +972,57 @@ describe("arc send --wait", () => {
     );
     expect(code).toBe(EXIT_CODES.DECLINED);
     expect(text).toContain("declined");
+  });
+
+  it("preserves daemon error message on failed transfer.done and ignores prototype keys", async () => {
+    const { code, text } = await runSend(
+      {
+        jsonrpc: "2.0",
+        method: "transfer.done",
+        params: {
+          transferId: "tx",
+          ok: false,
+          filesTransferred: 0,
+          bytesTransferred: 0,
+          error: "disk quota exceeded",
+        },
+      },
+      false,
+    );
+    expect(code).toBe(EXIT_CODES.GENERIC);
+    expect(text).toContain("disk quota exceeded");
+  });
+
+  it("doctor reports live daemon RPC errors as fail rather than Daemon not running", async () => {
+    const out = createCaptureStream();
+    const err = createCaptureStream();
+    let closed = false;
+    const fakeIpc = createFakeIpc({
+      call: async () => {
+        throw new IpcError("RPC_ERROR", "permission denied on keystore", { rpcCode: 8 });
+      },
+    });
+    const origClose = fakeIpc.close.bind(fakeIpc);
+    fakeIpc.close = () => {
+      closed = true;
+      origClose();
+    };
+    const code = await runCli(["doctor", "--json"], {
+      stdout: out.stream,
+      stderr: err.stream,
+      isTTY: false,
+      env: { ARC_NO_UPDATE_CHECK: "1" },
+      probeIpc: async () => fakeIpc,
+    });
+    expect(code).toBe(EXIT_CODES.GENERIC);
+    expect(closed).toBe(true);
+    const parsed = JSON.parse(out.text().trim()) as {
+      ok: boolean;
+      checks: Array<{ name: string; status: string; detail: string }>;
+    };
+    expect(parsed.ok).toBe(false);
+    const ipcCheck = parsed.checks.find((c) => c.name === "daemon_ipc");
+    expect(ipcCheck?.status).toBe("fail");
+    expect(ipcCheck?.detail).toContain("permission denied on keystore");
   });
 });

@@ -1,6 +1,7 @@
 import { Box, Text, useInput } from "ink";
-import { useCallback, useEffect, useState } from "react";
-import type { ConfigGetResult } from "../../generated/ipc.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ConfigGetResult } from "../../ipc-types.js";
+import { errMessage } from "../../runtime.js";
 import { parseBool, SETTINGS } from "../../settings.js";
 import { useSelection } from "../list-keys.js";
 import type { ScreenProps } from "../types.js";
@@ -11,9 +12,18 @@ interface Stored {
   version: number;
 }
 
-export function SettingsScreen({ conn, active, say }: ScreenProps) {
+export function SettingsScreen({ conn, say }: ScreenProps) {
   const [stored, setStored] = useState<Record<string, Stored> | undefined>();
-  const selected = useSelection(SETTINGS.length, active);
+  const selected = useSelection(SETTINGS.length, true);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -26,10 +36,14 @@ export function SettingsScreen({ conn, active, say }: ScreenProps) {
           ] as const;
         }),
       );
-      setStored(Object.fromEntries(entries));
+      if (mountedRef.current) {
+        setStored(Object.fromEntries(entries));
+      }
     } catch (err) {
-      say(`config failed: ${err instanceof Error ? err.message : String(err)}`);
-      setStored({});
+      if (mountedRef.current) {
+        say(`config failed: ${errMessage(err)}`);
+        setStored({});
+      }
     }
   }, [conn, say]);
 
@@ -38,33 +52,40 @@ export function SettingsScreen({ conn, active, say }: ScreenProps) {
   }, [load]);
 
   const toggle = async (key: string) => {
+    if (busyRef.current) {
+      return;
+    }
     const setting = SETTINGS.find((s) => s.key === key);
     const current = stored?.[key];
     if (!setting || !current) {
       return;
     }
+    busyRef.current = true;
     try {
       await conn.call("config.set", {
         key,
         value: String(!current.value),
         expectedVersion: current.version,
       });
-      say(`${key} is now ${!current.value}`);
+      if (mountedRef.current) {
+        say(`${key} is now ${!current.value}`);
+      }
     } catch (err) {
-      say(`config failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (mountedRef.current) {
+        say(`config failed: ${errMessage(err)}`);
+      }
+    } finally {
+      await load();
+      busyRef.current = false;
     }
-    await load();
   };
 
-  useInput(
-    (input, key) => {
-      const setting = SETTINGS[selected];
-      if (setting && (input === " " || key.return)) {
-        void toggle(setting.key);
-      }
-    },
-    { isActive: active },
-  );
+  useInput((input, key) => {
+    const setting = SETTINGS[selected];
+    if (setting && (input === " " || key.return)) {
+      void toggle(setting.key);
+    }
+  });
 
   if (stored === undefined) {
     return <Empty loaded={false} text="" />;

@@ -16,7 +16,7 @@ export {
   type FrameRenderer,
   type RendererOptions,
 } from "./renderer.js";
-export { type GameName, type PlayFlags, playGame } from "./runner.js";
+export { type GameExitReason, type GameName, type PlayFlags, playGame } from "./runner.js";
 export {
   addScore,
   bestScore,
@@ -43,4 +43,18 @@ export {
   type Update,
 } from "./session.js";
 export { createSnake, type SnakeOptions, type SnakeState } from "./snake.js";
-export { detectRendererOptions, type Key, parseKeys, targetFps } from "./terminal.js";
+export {
+  createKeyParser,
+  detectRendererOptions,
+  type Key,
+  type KeyParser,
+  parseKeys,
+  targetFps,
+} from "./terminal.js";
+export {
+  formatRunStats,
+  type RunStats,
+  restoreTerminal,
+  type TerminalInput,
+  type TerminalOutput,
+} from "./terminal-io.js";

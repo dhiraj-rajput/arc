@@ -1,6 +1,6 @@
 import { sanitizeTerminalText } from "../escape.js";
-import type { ConfigGetResult, ConfigSetResult } from "../generated/ipc.js";
-import { EXIT_CODES } from "../runtime.js";
+import type { ConfigGetResult, ConfigSetResult } from "../ipc-types.js";
+import { EXIT_CODES, UsageError } from "../runtime.js";
 import { findSetting, parseBool, SETTINGS } from "../settings.js";
 import type { DaemonCommandContext } from "./context.js";
 
@@ -13,7 +13,8 @@ const BOOLEAN_WORDS: Record<string, string> = {
 
 /** Settings take `true` or `false` (also on/off, yes/no). */
 function toJson(raw: string): string | undefined {
-  const word = BOOLEAN_WORDS[raw.toLowerCase()] ?? raw.toLowerCase();
+  const lower = raw.toLowerCase();
+  const word = Object.hasOwn(BOOLEAN_WORDS, lower) ? BOOLEAN_WORDS[lower] : lower;
   return word === "true" || word === "false" ? word : undefined;
 }
 
@@ -49,38 +50,37 @@ export async function runConfigCommand(
   const setting = key ? findSetting(key) : undefined;
   if ((action !== "get" && action !== "set") || !key || !setting) {
     const known = SETTINGS.map((s) => s.key).join(", ");
-    ctx.stderr.write(
-      `Usage: arc config [get <key> | set <key> <true|false>]\nKnown settings: ${known}\n`,
+    throw new UsageError(
+      `Usage: arc config [get <key> | set <key> <true|false>]. Known settings: ${known}`,
     );
-    return EXIT_CODES.USAGE;
   }
 
-  const stored = await ctx.client.call<ConfigGetResult>("config.get", { key });
-  if (action === "get") {
-    const value = parseBool(stored.value, setting.default);
+  if (action === "set") {
+    const raw = positionals[3];
+    const json = raw === undefined ? undefined : toJson(raw);
+    if (json === undefined) {
+      throw new UsageError(`Give ${sanitizeTerminalText(key)} a value of true or false.`);
+    }
+    const stored = await ctx.client.call<ConfigGetResult>("config.get", { key });
+    const saved = await ctx.client.call<ConfigSetResult>("config.set", {
+      key,
+      value: json,
+      expectedVersion: stored.version,
+    });
     if (ctx.jsonFlag) {
-      ctx.writeNdjson(ctx.stdout, { type: "result", command: "config", ok: true, key, value });
+      ctx.writeNdjson(ctx.stdout, { type: "result", command: "config", ok: true, ...saved });
     } else {
-      out(String(value));
+      out(`${key} = ${json}`);
     }
     return EXIT_CODES.OK;
   }
 
-  const raw = positionals[3];
-  const json = raw === undefined ? undefined : toJson(raw);
-  if (json === undefined) {
-    ctx.stderr.write(`Give ${sanitizeTerminalText(key)} a value of true or false.\n`);
-    return EXIT_CODES.USAGE;
-  }
-  const saved = await ctx.client.call<ConfigSetResult>("config.set", {
-    key,
-    value: json,
-    expectedVersion: stored.version,
-  });
+  const stored = await ctx.client.call<ConfigGetResult>("config.get", { key });
+  const value = parseBool(stored.value, setting.default);
   if (ctx.jsonFlag) {
-    ctx.writeNdjson(ctx.stdout, { type: "result", command: "config", ok: true, ...saved });
+    ctx.writeNdjson(ctx.stdout, { type: "result", command: "config", ok: true, key, value });
   } else {
-    out(`${key} = ${json}`);
+    out(String(value));
   }
   return EXIT_CODES.OK;
 }

@@ -17,6 +17,8 @@ pub use platform_ipc::current_unix_uid;
 pub use platform_ipc::{
     LocalIpcListener, LocalIpcStream, resolve_ipc_endpoint, resolve_ipc_endpoint_with,
 };
+#[cfg(feature = "ts-export")]
+pub use schema::export_ts_bindings;
 pub use schema::{
     ConfigGetParams, ConfigGetResult, ConfigSetParams, ConfigSetResult, ContactPresence,
     ContactRevokeParams, ContactRevokeResult, ContactSummary, ContactTrustParams,
@@ -34,5 +36,4 @@ pub use schema::{
     RouteChangedEvent, SendParams, SendResult, SendState, ShutdownResult, StatusResult,
     TransferControlParams, TransferControlResult, TransferDoneEvent, TransferListItem,
     TransferProgressEvent, TransfersListResult, VerifyParams, VerifyResult, WhoamiResult,
-    export_ts_bindings,
 };

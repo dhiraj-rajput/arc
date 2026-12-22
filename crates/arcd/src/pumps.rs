@@ -1,13 +1,25 @@
-//! Background tasks: inbound messages, route changes and outbox retries.
+//! Background tasks: inbound messages, route changes, upload telemetry, and outbox retries.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use arc_core::{Clock, OutboxItem, SystemClock, UploadReport};
+use arc_transport_iroh::IrohTransport;
+use tokio::sync::Notify;
+use tokio::task::{JoinHandle, JoinSet};
+use tracing::warn;
 
 use super::handle_incoming_wire_message;
 use crate::rpc::{DaemonContext, DaemonEngine, deliver_offer};
-use arc_core::{Clock, OutboxItem, SystemClock, UploadReport};
-use arc_transport_iroh::IrohTransport;
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+
+const MAX_CONCURRENT_OUTBOX_RETRIES: usize = 4;
+
+pub(super) struct BackgroundPumps {
+    pub(super) wire: JoinHandle<()>,
+    pub(super) route: JoinHandle<()>,
+    pub(super) outbox: JoinHandle<()>,
+    pub(super) upload: JoinHandle<()>,
+}
 
 pub(super) fn spawn_wire_pump(
     ctx: &Arc<DaemonContext>,
@@ -21,6 +33,7 @@ pub(super) fn spawn_wire_pump(
             loop {
                 let notified = wire_shutdown.notified();
                 tokio::pin!(notified);
+                notified.as_mut().enable();
                 if wire_ctx.is_shutting_down() {
                     break;
                 }
@@ -40,13 +53,6 @@ pub(super) fn spawn_wire_pump(
     })
 }
 
-pub(super) struct BackgroundPumps {
-    pub(super) wire: JoinHandle<()>,
-    pub(super) route: JoinHandle<()>,
-    pub(super) outbox: JoinHandle<()>,
-    pub(super) upload: JoinHandle<()>,
-}
-
 /// Delivers one saved offer, or schedules its next attempt.
 async fn retry_outbox_item(ctx: &Arc<DaemonContext>, item: &OutboxItem, now_unix: u64) {
     let offer_id = item.summary.offer_id;
@@ -59,6 +65,9 @@ async fn retry_outbox_item(ctx: &Arc<DaemonContext>, item: &OutboxItem, now_unix
         return;
     }
     for endpoint in &item.target_endpoints {
+        if ctx.is_shutting_down() {
+            return;
+        }
         if deliver_offer(ctx, *endpoint, &item.summary).await {
             ctx.identity.mark_outbox_delivered(&ctx.store, &offer_id);
             return;
@@ -68,9 +77,26 @@ async fn retry_outbox_item(ctx: &Arc<DaemonContext>, item: &OutboxItem, now_unix
         .mark_outbox_retry_failed(&ctx.store, &offer_id, now_unix);
 }
 
+/// Runs due outbox retries concurrently with a bounded concurrency limit so one offline peer
+/// cannot stall deliveries to other contacts.
+async fn run_due_outbox_retries(ctx: &Arc<DaemonContext>, due: Vec<OutboxItem>, now_unix: u64) {
+    let mut tasks = JoinSet::new();
+    for item in due {
+        while tasks.len() >= MAX_CONCURRENT_OUTBOX_RETRIES {
+            let _ = tasks.join_next().await;
+        }
+        let task_ctx = Arc::clone(ctx);
+        tasks.spawn(async move {
+            retry_outbox_item(&task_ctx, &item, now_unix).await;
+        });
+    }
+    while tasks.join_next().await.is_some() {}
+}
+
 /// Tells clients, and the desktop, when a pairing this daemon hosts reaches a new stage.
-async fn announce_hosted_pairing(ctx: &Arc<DaemonContext>) {
-    let status = ctx.identity.pairing_status();
+pub(super) async fn announce_hosted_pairing(ctx: &Arc<DaemonContext>) {
+    let now_unix = SystemClock.now_unix();
+    let status = ctx.identity.pairing_status(now_unix);
     let stage = format!(
         "{}:{}",
         status.status,
@@ -112,17 +138,23 @@ pub(super) fn spawn_outbox_pump(
         loop {
             let notified = outbox_shutdown.notified();
             tokio::pin!(notified);
+            notified.as_mut().enable();
             if outbox_ctx.is_shutting_down() {
                 break;
             }
             tokio::select! {
                 _ = interval.tick() => {
                     outbox_ctx.engine.sweep_expired();
-                    announce_hosted_pairing(&outbox_ctx).await;
                     let now_unix = SystemClock.now_unix();
+                    let _ = outbox_ctx.identity.sweep_expired_outbox(&outbox_ctx.store, now_unix);
+                    let _ = outbox_ctx.identity.sweep_expired_pairings(now_unix);
+                    announce_hosted_pairing(&outbox_ctx).await;
                     let due = outbox_ctx.identity.due_outbox_items(now_unix);
-                    for item in due {
-                        retry_outbox_item(&outbox_ctx, &item, now_unix).await;
+                    if !due.is_empty() {
+                        tokio::select! {
+                            () = run_due_outbox_retries(&outbox_ctx, due, now_unix) => {}
+                            () = outbox_ctx.shutdown_requested() => break,
+                        }
                     }
                 }
                 () = &mut notified => break,
@@ -145,6 +177,7 @@ pub(super) fn spawn_route_pump(
         loop {
             let notified = route_shutdown.notified();
             tokio::pin!(notified);
+            notified.as_mut().enable();
             if route_ctx.is_shutting_down() {
                 break;
             }
@@ -154,7 +187,9 @@ pub(super) fn spawn_route_pump(
                         Ok(transition) => {
                             route_engine.events().emit_route_changed(&transition);
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            warn!(skipped, "route pump lagged behind broadcast channel");
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
@@ -176,6 +211,7 @@ pub(super) fn spawn_upload_pump(
         loop {
             let notified = upload_shutdown.notified();
             tokio::pin!(notified);
+            notified.as_mut().enable();
             if upload_ctx.is_shutting_down() {
                 break;
             }
@@ -183,7 +219,9 @@ pub(super) fn spawn_upload_pump(
                 res = rx.recv() => {
                     match res {
                         Ok(report) => forward_upload(&upload_ctx, &report).await,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            warn!(skipped, "upload pump lagged behind broadcast channel");
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }

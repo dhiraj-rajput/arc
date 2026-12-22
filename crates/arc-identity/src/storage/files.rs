@@ -1,8 +1,14 @@
 //! Owner-only key files.
+//!
+//! On Unix, keyfiles are created with mode `0600` (`O_CREAT | O_EXCL`) and verified to have no
+//! group/other permission bits (`mode & 0o077 == 0`). On Windows, `arc-identity` enforces
+//! `#![forbid(unsafe_code)]`, so keyfiles rely on the user's private profile directory ACLs
+//! plus `age::scrypt` encryption at rest.
 
-use crate::error::IdentityError;
 use std::fs::{self, OpenOptions};
 use std::path::Path;
+
+use crate::error::IdentityError;
 
 pub(super) fn open_private_file(path: &Path) -> Result<fs::File, IdentityError> {
     #[cfg(unix)]
@@ -21,6 +27,8 @@ pub(super) fn open_private_file(path: &Path) -> Result<fs::File, IdentityError> 
 }
 
 /// Checks Unix `0600` keyfile permissions (`G11`).
+///
+/// On non-Unix platforms, file protection relies on OS user-profile ACLs and `age` encryption.
 pub fn check_keyfile_permissions(path: &Path) -> Result<(), IdentityError> {
     #[cfg(unix)]
     {

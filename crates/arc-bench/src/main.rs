@@ -5,8 +5,11 @@
 //! workloads, measuring import/hash share, transfer throughput, E2E throughput, and peak `VmHWM`.
 
 mod config;
+mod export;
 mod report;
 mod runner;
+mod stage;
+mod transport;
 mod workload;
 
 use anyhow::Result;
@@ -17,7 +20,7 @@ use config::{
     parse_args_from,
 };
 use report::{BenchmarkReport, RunMetrics, RunTimings, build_report, write_json_report};
-use runner::{FSYNC_THRESHOLD_BYTES, execute_benchmark};
+use runner::execute_benchmark;
 use workload::{WorkloadFileSpec, build_workload_specs, generate_workload_files, total_spec_bytes};
 
 #[tokio::main]

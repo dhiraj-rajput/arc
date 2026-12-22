@@ -101,11 +101,21 @@ describe("session", () => {
     expect(isTicking(closed)).toBe(false);
   });
 
-  it("leaves the keys to the offer banner", () => {
+  it("ignores gameplay keys on the offer banner, allows Esc/d to dismiss and Enter to view offers", () => {
     const offered = send(started(), { type: "offer", text: "x" }).session;
-    const pressed = send(offered, key("p"), key("escape"), key("up"));
-    expect(pressed.session).toEqual(offered);
-    expect(pressed.effects).toEqual([]);
+    const ignored = send(offered, key("p"), key("up"));
+    expect(ignored.session).toEqual(offered);
+    expect(ignored.effects).toEqual([]);
+
+    const dismissedEsc = send(offered, key("escape"));
+    expect(dismissedEsc.session.pauses).toEqual([]);
+    expect(isTicking(dismissedEsc.session)).toBe(true);
+
+    const dismissedD = send(offered, key("d"));
+    expect(dismissedD.session.pauses).toEqual([]);
+
+    const view = send(offered, key("enter"));
+    expect(view.effects.map((e) => e.type)).toEqual(["run-ended", "leave-game"]);
   });
 
   it("J13: releases a held duck when it pauses", () => {
@@ -136,13 +146,23 @@ describe("session", () => {
     expect(send(done.session, key("enter")).effects).toEqual([{ type: "show-summary" }]);
   });
 
-  it("J19: freezes on failure, offers a retry and then continues", () => {
-    const failed = send(started(), { type: "transfer-failed", message: "link lost" }).session;
+  it("J19: freezes on failure, reports the score, offers a retry and then continues", () => {
+    const failedUpdate = send(started(), { type: "transfer-failed", message: "link lost" });
+    expect(failedUpdate.effects.map((e) => e.type)).toEqual(["run-ended"]);
+    const failed = failedUpdate.session;
     expect(screen(failed)).toContain("link lost");
     expect(send(failed, key("r")).effects).toEqual([{ type: "retry-transfer" }]);
     const retried = send(failed, { type: "transfer-retried" }).session;
     expect(retried.state).toBe(failed.state);
     expect(isTicking(retried)).toBe(true);
+  });
+
+  it("preserves errorText when restarting while an error overlay is still active", () => {
+    const paused = send(started(), { type: "error", message: "disk full" }, key("escape")).session;
+    const restarted = send(paused, key("r")).session;
+    expect(restarted.pauses).toEqual(["error"]);
+    expect(restarted.errorText).toBe("disk full");
+    expect(screen(restarted)).toContain("disk full");
   });
 
   it("reports a finished run once, and Enter starts another", () => {
