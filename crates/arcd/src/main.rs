@@ -18,6 +18,7 @@ async fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .try_init();
 
+    // nosemgrep: rust.lang.security.args.args
     let action = match parse_args(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(err) => {

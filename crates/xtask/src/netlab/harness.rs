@@ -176,10 +176,11 @@ fn parse_nft_drop_packets(nft_output: &str) -> Option<u64> {
 mod linux_exec {
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use anyhow::{Context, Result, anyhow, bail};
 
@@ -210,13 +211,18 @@ mod linux_exec {
         run_idx: usize,
         daemon_bin: &Path,
     ) -> Result<()> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let base = std::env::temp_dir().join(format!(
-            "arc-netlab-{}-{}-{run_idx}",
+            "arc-netlab-{}-{}-{run_idx}-{nanos}",
             plan.scenario.slug(),
             std::process::id()
         ));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).context("create netlab temp dir")?;
+        let mut dir_builder = fs::DirBuilder::new();
+        dir_builder.mode(0o700);
+        dir_builder.create(&base).context("create netlab temp dir")?;
         let _dir_guard = DirGuard(base.clone());
 
         let src_dir = base.join("src");

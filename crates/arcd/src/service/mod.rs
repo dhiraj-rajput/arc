@@ -29,6 +29,7 @@ pub struct ServiceOutcome {
 /// that `/proc/self/exe` appends after an in-place binary upgrade.
 #[must_use]
 pub fn resolve_daemon_exe() -> PathBuf {
+    // nosemgrep: rust.lang.security.current-exe.current-exe
     let Ok(exe) = std::env::current_exe() else {
         return PathBuf::from("arcd");
     };

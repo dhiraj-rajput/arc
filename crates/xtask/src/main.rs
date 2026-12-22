@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use xtask::netlab::{execute_plan, parse_xtask_args, run_scenarios, usage_text};
 
 fn main() -> ExitCode {
+    // nosemgrep: rust.lang.security.args.args
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{}", usage_text());

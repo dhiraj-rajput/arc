@@ -35,6 +35,7 @@ impl Drop for HandleGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
             // SAFETY: `self.0` is an open Win32 token handle owned exclusively by this guard.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe {
                 CloseHandle(self.0);
             }
@@ -48,6 +49,7 @@ impl Drop for LocalMemGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
             // SAFETY: `self.0` was allocated by `SetEntriesInAclW` and must be freed via `LocalFree`.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe {
                 LocalFree(self.0.cast::<c_void>() as HLOCAL);
             }
@@ -83,9 +85,11 @@ pub(super) async fn connect_windows(endpoint: &Path) -> Result<LocalIpcStream, I
 fn query_current_user_token_buf() -> Result<Vec<u64>, IpcError> {
     let mut token_handle: HANDLE = null_mut();
     // SAFETY: `GetCurrentProcess()` returns a pseudo-handle; `token_handle` receives the opened token.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token_handle) };
     if ok == 0 {
         // SAFETY: Reads thread-local Win32 error code immediately after failed Win32 call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let code = unsafe { GetLastError() };
         return Err(IpcError::WindowsAcl(format!(
             "OpenProcessToken failed with Win32 error {code}"
@@ -95,8 +99,10 @@ fn query_current_user_token_buf() -> Result<Vec<u64>, IpcError> {
 
     let mut needed: u32 = 0;
     // SAFETY: Querying required buffer length by passing null buffer and size 0.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let _ = unsafe { GetTokenInformation(token_handle, TokenUser, null_mut(), 0, &raw mut needed) };
     // SAFETY: Reads Win32 error code immediately after `GetTokenInformation`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let err_code = unsafe { GetLastError() };
     if err_code != ERROR_INSUFFICIENT_BUFFER || needed == 0 {
         return Err(IpcError::WindowsAcl(format!(
@@ -107,6 +113,7 @@ fn query_current_user_token_buf() -> Result<Vec<u64>, IpcError> {
     // `u64` storage keeps the buffer aligned for `TOKEN_USER`.
     let mut token_buf = vec![0u64; usize::try_from(needed).unwrap_or(usize::MAX).div_ceil(8)];
     // SAFETY: `token_buf` has at least `needed` writable bytes as returned by the prior size query.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let ok = unsafe {
         GetTokenInformation(
             token_handle,
@@ -118,6 +125,7 @@ fn query_current_user_token_buf() -> Result<Vec<u64>, IpcError> {
     };
     if ok == 0 {
         // SAFETY: Reads Win32 error code immediately after failed `GetTokenInformation`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let code = unsafe { GetLastError() };
         return Err(IpcError::WindowsAcl(format!(
             "GetTokenInformation(TokenUser) failed with Win32 error {code}"
@@ -133,6 +141,7 @@ pub(super) fn create_pipe_server(
     let token_buf = query_current_user_token_buf()?;
 
     // SAFETY: `token_buf` was populated with a valid `TOKEN_USER` structure by `GetTokenInformation`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let user_sid = unsafe {
         let token_user = &*(token_buf.as_ptr().cast::<TOKEN_USER>());
         token_user.User.Sid
@@ -158,6 +167,7 @@ pub(super) fn create_pipe_server(
 
     let mut pacl: *mut ACL = null_mut();
     // SAFETY: `ea` points to a valid `EXPLICIT_ACCESS_W` referencing `user_sid` in `token_buf`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let acl_status = unsafe { SetEntriesInAclW(1, &raw const ea, null(), &raw mut pacl) };
     if acl_status != 0 || pacl.is_null() {
         return Err(IpcError::WindowsAcl(format!(
@@ -167,13 +177,16 @@ pub(super) fn create_pipe_server(
     let _acl_guard = LocalMemGuard(pacl);
 
     // SAFETY: `SECURITY_DESCRIPTOR` is immediately initialized by `InitializeSecurityDescriptor`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
     // SAFETY: `sd` points to aligned writable memory for a `SECURITY_DESCRIPTOR`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe {
         InitializeSecurityDescriptor((&raw mut sd).cast(), SECURITY_DESCRIPTOR_REVISION_V1)
     } == 0
     {
         // SAFETY: Reads Win32 error code immediately after failed Win32 call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let code = unsafe { GetLastError() };
         return Err(IpcError::WindowsAcl(format!(
             "InitializeSecurityDescriptor failed with Win32 error {code}"
@@ -181,8 +194,10 @@ pub(super) fn create_pipe_server(
     }
 
     // SAFETY: Both `sd` and `pacl` are valid initialized Win32 security structures.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { SetSecurityDescriptorDacl((&raw mut sd).cast(), 1, pacl, 0) } == 0 {
         // SAFETY: Reads Win32 error code immediately after failed Win32 call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let code = unsafe { GetLastError() };
         return Err(IpcError::WindowsAcl(format!(
             "SetSecurityDescriptorDacl failed with Win32 error {code}"
@@ -203,6 +218,7 @@ pub(super) fn create_pipe_server(
 
     // SAFETY: `sa` points to valid `SECURITY_ATTRIBUTES` + `SECURITY_DESCRIPTOR` + `ACL`
     // for the duration of the synchronous `CreateNamedPipeW` call.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let server = unsafe {
         opts.create_with_security_attributes_raw(
             endpoint.as_os_str(),

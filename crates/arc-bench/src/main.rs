@@ -25,6 +25,7 @@ use workload::{WorkloadFileSpec, build_workload_specs, generate_workload_files, 
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // nosemgrep: rust.lang.security.args.args
     let Some(cfg) = parse_args_from(std::env::args().skip(1))? else {
         return Ok(());
     };

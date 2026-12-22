@@ -98,13 +98,27 @@ class Tui:
 
 def main():
     root = tempfile.mkdtemp(prefix="arc-pty-")
+    base_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in (
+            "CI",
+            "GITHUB_ACTIONS",
+            "TF_BUILD",
+            "BUILDKITE",
+            "CIRCLECI",
+            "GITLAB_CI",
+            "TRAVIS",
+        )
+    }
     envs = {}
     for name in ("alice", "bob"):
         base = os.path.join(root, name)
         os.makedirs(os.path.join(base, "work"))
         os.makedirs(os.path.join(base, "home"))
         envs[name] = dict(
-            os.environ,
+            base_env,
             HOME=os.path.join(base, "home"),
             XDG_CONFIG_HOME=os.path.join(base, "config"),
             XDG_DATA_HOME=os.path.join(base, "xdg-data"),

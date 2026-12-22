@@ -50,6 +50,7 @@ pub fn export_ts_bindings(target_file: &Path) -> Result<PathBuf, IpcError> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
+    // nosemgrep: rust.lang.security.temp-dir.temp-dir
     let staging_dir = std::env::temp_dir().join(format!("arc-ipc-ts-export-{pid}-{nanos}"));
     fs::create_dir_all(&staging_dir)?;
 

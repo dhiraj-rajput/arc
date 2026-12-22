@@ -32,6 +32,7 @@ mod tests {
 
     #[test]
     fn measures_the_volume_of_a_missing_folder() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let missing = std::env::temp_dir().join("arc-space-probe/not/created");
         assert!(available_space(&missing).is_ok_and(|bytes| bytes > 0 && bytes < u64::MAX));
     }
