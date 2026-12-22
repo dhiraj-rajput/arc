@@ -486,3 +486,63 @@ async fn http_push_handles_chunked_status_errors_and_invalid_urls() {
     ));
     err_server.await.unwrap();
 }
+
+#[tokio::test]
+async fn http_push_ipv6_url_edges_header_injection_and_truncated_reply() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let payload = NotificationPayload::security_alert("edge test");
+
+    // Malformed IPv6, invalid port, and CRLF header injection are rejected as InvalidConfig.
+    for bad_url in [
+        "http://[::1/hook",
+        "http://[::1]:abc/hook",
+        "http://127.0.0.1:notaport/hook",
+        "http://127.0.0.1:80/bad\r\nX-Inject: 1",
+    ] {
+        let hook = PushHookNotifier::with_http(PushHookConfig {
+            endpoint_url: bad_url.to_owned(),
+            max_retries: 1,
+            ..PushHookConfig::default()
+        });
+        assert!(matches!(
+            hook.notify(&payload).await,
+            Err(NotifyError::InvalidConfig(_))
+        ));
+    }
+
+    // CRLF in auth token is rejected before connecting.
+    let bad_tok = PushHookNotifier::with_http(PushHookConfig {
+        endpoint_url: "http://127.0.0.1:80/hook".to_owned(),
+        auth_token: Some("tok\r\nEvil: 1".to_owned()),
+        max_retries: 1,
+        ..PushHookConfig::default()
+    });
+    assert!(matches!(
+        bad_tok.notify(&payload).await,
+        Err(NotifyError::InvalidConfig(_))
+    ));
+
+    // Valid IPv6 loopback listener exercises bracketed host:port path and empty/EOF reply handling.
+    if let Ok(v6_listener) = TcpListener::bind("[::1]:0").await {
+        let v6_addr = v6_listener.local_addr().unwrap();
+        let v6_srv = tokio::spawn(async move {
+            let (mut stream, _) = v6_listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 512];
+            let _ = stream.read(&mut req_buf).await;
+            // Close immediately without status line to hit truncated/EOF reply branch.
+            let _ = stream.shutdown().await;
+        });
+        let v6_hook = PushHookNotifier::with_http(PushHookConfig {
+            endpoint_url: format!("http://{v6_addr}/v6"),
+            timeout_ms: 2_000,
+            max_retries: 1,
+            ..PushHookConfig::default()
+        });
+        assert!(matches!(
+            v6_hook.notify(&payload).await,
+            Err(NotifyError::PushFailed(_))
+        ));
+        v6_srv.await.unwrap();
+    }
+}

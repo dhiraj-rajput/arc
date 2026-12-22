@@ -222,7 +222,9 @@ mod linux_exec {
         ));
         let mut dir_builder = fs::DirBuilder::new();
         dir_builder.mode(0o700);
-        dir_builder.create(&base).context("create netlab temp dir")?;
+        dir_builder
+            .create(&base)
+            .context("create netlab temp dir")?;
         let _dir_guard = DirGuard(base.clone());
 
         let src_dir = base.join("src");

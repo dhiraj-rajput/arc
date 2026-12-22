@@ -351,7 +351,7 @@ describe("terminal interface", () => {
   });
 
   it("shares marked files with a contact and a note", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "arc-tui-share-"));
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "arc-tui-share-")));
     fs.mkdirSync(path.join(dir, "album"));
     fs.writeFileSync(path.join(dir, "a.txt"), "a");
     fs.writeFileSync(path.join(dir, ".secret"), "s");

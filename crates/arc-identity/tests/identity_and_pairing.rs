@@ -603,3 +603,65 @@ fn trust_store_hardening_revoked_devices_conflict_and_rename_cap() -> TestResult
     ));
     Ok(())
 }
+
+#[test]
+fn opened_key_store_memory_store_and_revocation_helpers() -> TestResult {
+    // RevocationSet helper methods for identity and device tombstones.
+    let (id, dev, _rec) = make_actor("Sam", "desktop", 1_700_000_000)?;
+    let other_dev = DeviceKeypair::generate()?;
+    let mut rev = arc_identity::RevocationSet::default();
+    assert!(!rev.is_identity_revoked(&id.public_bytes()));
+    assert!(!rev.is_device_or_owner_revoked(&id.public_bytes(), &dev.public_bytes()));
+    rev.revoke_device(dev.public_bytes());
+    assert!(rev.is_device_or_owner_revoked(&id.public_bytes(), &dev.public_bytes()));
+    assert!(!rev.is_device_or_owner_revoked(&id.public_bytes(), &other_dev.public_bytes()));
+    rev.revoke_identity(id.public_bytes());
+    assert!(rev.is_identity_revoked(&id.public_bytes()));
+    assert!(rev.is_device_or_owner_revoked(&id.public_bytes(), &other_dev.public_bytes()));
+
+    // MemoryKeyStore round-trip + Debug.
+    let mem = MemoryKeyStore::default();
+    assert!(format!("{mem:?}").contains("MemoryKeyStore"));
+    assert!(mem.load_identity()?.is_none());
+    assert!(mem.load_device()?.is_none());
+    mem.save_identity(&id)?;
+    mem.save_device(&dev)?;
+    assert_eq!(
+        mem.load_identity()?.map(|k| k.public_bytes()),
+        Some(id.public_bytes())
+    );
+    assert_eq!(
+        mem.load_device()?.map(|k| k.public_bytes()),
+        Some(dev.public_bytes())
+    );
+
+    // OpenedKeyStore AgeFile trait dispatch + re-opening existing keyfile cleanly across all OSes.
+    let dir = tempdir()?;
+    let nested = dir.path().join("fresh-profile");
+    let opened = open_key_storage(&nested, Some("test-passphrase"), false, false)?;
+    assert!(matches!(opened, OpenedKeyStore::AgeFile(_)));
+    assert_ne!(format!("{opened:?}"), "");
+    opened.save_identity(&id)?;
+    opened.save_device(&dev)?;
+    assert_eq!(
+        opened.load_identity()?.map(|k| k.public_bytes()),
+        Some(id.public_bytes())
+    );
+    assert_eq!(
+        opened.load_device()?.map(|k| k.public_bytes()),
+        Some(dev.public_bytes())
+    );
+
+    let reopened = open_key_storage(&nested, Some("test-passphrase"), false, false)?;
+    assert!(matches!(reopened, OpenedKeyStore::AgeFile(_)));
+    assert_eq!(
+        reopened.load_identity()?.map(|k| k.public_bytes()),
+        Some(id.public_bytes())
+    );
+
+    // Probing with prefer_keyring=true exercises keyring namespace derivation and fallback cleanly.
+    let probe_dir = dir.path().join("probe-profile");
+    let probed = open_key_storage(&probe_dir, Some("test-passphrase"), true, false)?;
+    assert_ne!(format!("{probed:?}"), "");
+    Ok(())
+}

@@ -290,7 +290,7 @@ async fn offer_reply_variants_and_peer_cancel_update_state_and_history() {
         sender.offer_state(&o3.offer_id),
         Some(OfferState::Declined { .. })
     ));
-    assert!(!sender.transfer_snapshots().is_empty());
+    assert_ne!(sender.transfer_snapshots().len(), 0);
 
     // 4. Accepting an unknown offer returns OfferNotFound.
     let missing = receiver
