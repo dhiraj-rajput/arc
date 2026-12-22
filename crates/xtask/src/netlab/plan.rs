@@ -312,6 +312,14 @@ fn base_two_ns_cmds(
         cmd(&[
             "ip", "netns", "exec", ns_recv, "ip", "link", "set", veth_recv, "up",
         ]),
+        ns_exec(
+            ns_send,
+            &["ip", "route", "add", "224.0.0.0/4", "dev", veth_send],
+        ),
+        ns_exec(
+            ns_recv,
+            &["ip", "route", "add", "224.0.0.0/4", "dev", veth_recv],
+        ),
     ]
 }
 
@@ -369,7 +377,7 @@ fn append_two_ns_scenario_cmds(
             &[
                 "{", "type", "filter", "hook", "output", "priority", "0", ";", "}",
             ],
-            &["ip", "daddr", "10.99.0.2", "udp", "drop"],
+            &["ip", "daddr", "10.99.0.2", "ip", "protocol", "udp", "drop"],
         ),
         Scenario::E21ForceRelay => append_nft_filter(
             setup_cmds,

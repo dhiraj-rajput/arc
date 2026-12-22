@@ -171,9 +171,14 @@ async fn e01_e20_arcd_full_ipc_lan_transfer_and_sanitization() {
     );
 
     // 3. E20: Send file with ANSI escape sequence and U+202E bidi override in filename
+    // Windows NTFS forbids ASCII 0x1B in on-disk filenames, so exercise Unicode RLO on Windows.
     let tricky_payload = deterministic_bytes(32 * 1024 + 9, 999);
     let tricky_hash = *blake3::hash(&tricky_payload).as_bytes();
-    let tricky_src = src_dir.join("evil_\x1b[31m\u{202E}gpj.exe");
+    #[cfg(windows)]
+    let tricky_name = "evil_\u{202E}gpj.exe";
+    #[cfg(not(windows))]
+    let tricky_name = "evil_\x1b[31m\u{202E}gpj.exe";
+    let tricky_src = src_dir.join(tricky_name);
     fs::write(&tricky_src, &tricky_payload).unwrap();
 
     let (get_res_2, notifs_2) = ipc_send_and_get(

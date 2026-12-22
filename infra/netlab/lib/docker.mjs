@@ -134,9 +134,36 @@ export function arcCmd(service, runId, args, env, { timeoutMs = 180_000, allowFa
   return { ...res, lines, result };
 }
 
+export function startDaemon(service, runId, arcdArgs, env) {
+  const ipc = `/tmp/arc-${runId}.sock`;
+  const dataDir = `/tmp/arc-data-${runId}`;
+  const logFile = `/tmp/arcd-${runId}.log`;
+  const quoted = arcdArgs.map((a) => `'${String(a).replace(/'/g, "'\\''")}'`).join(" ");
+  execIn(
+    service,
+    [
+      `rm -f '${ipc}' '${logFile}'`,
+      `mkdir -p '${dataDir}'`,
+      `ARC_INSECURE_DEV_KEY=1 nohup /opt/arc/bin/arcd --data-dir '${dataDir}' --ipc-path '${ipc}' ${quoted} >'${logFile}' 2>&1 </dev/null &`,
+      `for i in $(seq 1 60); do [ -S '${ipc}' ] && exit 0; sleep 0.25; done; cat '${logFile}' >&2; exit 1`,
+    ].join(" && "),
+    env,
+    { timeoutMs: 30_000 },
+  );
+  // Confirm daemon answers JSON-RPC handshake before returning.
+  return arcCmd(service, runId, ["whoami"], env, { timeoutMs: 20_000 });
+}
+
 export function stopDaemon(service, runId, env) {
   arcCmd(service, runId, ["daemon", "stop"], env, { allowFail: true, timeoutMs: 20_000 });
-  execIn(service, `rm -rf /tmp/arc-${runId}.sock /tmp/arc-data-${runId}`, env, { allowFail: true });
+  execIn(
+    service,
+    `rm -rf /tmp/arc-${runId}.sock /tmp/arc-data-${runId} /tmp/arcd-${runId}.log`,
+    env,
+    {
+      allowFail: true,
+    },
+  );
 }
 
 export function parseNftCounter(output, matchSubstr) {

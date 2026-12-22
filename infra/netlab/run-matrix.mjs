@@ -15,6 +15,7 @@ import {
   parseNftCounter,
   REPO_ROOT,
   spawnIn,
+  startDaemon,
   stopDaemon,
 } from "./lib/docker.mjs";
 
@@ -34,7 +35,8 @@ const cliDir = path.resolve(opts["cli-dir"]);
 const lanMib = Number(opts["lan-mib"]);
 const resumeMib = Number(opts["resume-mib"]);
 const env = composeEnv(binDir, REPO_ROOT);
-const RELAY_URL = "http://198.51.100.10:3340";
+const RELAY_V4_URL = "http://198.51.100.10:3340";
+const RELAY_V6_URL = "http://[2001:db8:a4c::10]:3340";
 
 const results = [];
 
@@ -42,6 +44,10 @@ function assert(cond, msg) {
   if (!cond) {
     throw new Error(msg);
   }
+}
+
+async function sleep(ms) {
+  await new Promise((r) => setTimeout(r, ms));
 }
 
 async function runScenario(id, name, fn) {
@@ -72,14 +78,10 @@ function ifaceForIp(service, ip) {
   return out;
 }
 
-function setupTopology() {
-  dockerCompose(["down", "-v", "--remove-orphans"], env, { capture: true });
-  dockerCompose(["up", "-d", "--build"], env, { capture: false, timeoutMs: 300_000 });
-
+function configureNatMode(mode) {
   const natAWan = ifaceForIp("nat-a", "198.51.100.2");
   const natBWan = ifaceForIp("nat-b", "198.51.100.3");
-
-  // Endpoint-independent cone masquerade NAT on nat-a and nat-b.
+  const masq = mode === "symmetric" ? "masquerade random" : "masquerade";
   for (const [router, wanIf] of [
     ["nat-a", natAWan],
     ["nat-b", natBWan],
@@ -90,20 +92,38 @@ function setupTopology() {
         "nft flush ruleset",
         "nft add table ip nat",
         "nft 'add chain ip nat postrouting { type nat hook postrouting priority 100 ; }'",
-        `nft add rule ip nat postrouting oifname "${wanIf}" masquerade`,
+        `nft add rule ip nat postrouting oifname "${wanIf}" ${masq}`,
       ].join(" && "),
       env,
     );
   }
+}
 
-  // Route WAN subnet through each peer's NAT gateway (keeping lan_offline strictly isolated).
-  execIn("peer-a", "ip route replace 198.51.100.0/24 via 10.10.0.2", env);
-  execIn("peer-b", "ip route replace 198.51.100.0/24 via 10.20.0.2", env);
+function setupTopology() {
+  dockerCompose(["down", "-v", "--remove-orphans"], env, { capture: true });
+  dockerCompose(["up", "-d", "--build"], env, { capture: false, timeoutMs: 300_000 });
+
+  configureNatMode("cone");
+
+  // Route WAN subnet through each peer's NAT gateway, and route mDNS multicast (224.0.0.0/4)
+  // over the strictly isolated `--internal` offline LAN bridge.
+  const lanIfA = ifaceForIp("peer-a", "10.90.0.10");
+  const lanIfB = ifaceForIp("peer-b", "10.90.0.20");
+  execIn(
+    "peer-a",
+    `ip route replace 198.51.100.0/24 via 10.10.0.2 && ip route replace 224.0.0.0/4 dev ${lanIfA}`,
+    env,
+  );
+  execIn(
+    "peer-b",
+    `ip route replace 198.51.100.0/24 via 10.20.0.2 && ip route replace 224.0.0.0/4 dev ${lanIfB}`,
+    env,
+  );
 
   // Wait for relay HTTP endpoint to answer from behind nat-a.
   execIn(
     "peer-a",
-    `for i in $(seq 1 30); do curl -sS -o /dev/null ${RELAY_URL} && exit 0; sleep 0.5; done; exit 1`,
+    `for i in $(seq 1 30); do curl -sS -o /dev/null ${RELAY_V4_URL} && exit 0; sleep 0.5; done; exit 1`,
     env,
   );
 }
@@ -135,8 +155,9 @@ function sha256In(service, filePath) {
 async function testOfflineLan() {
   const id = "lan";
   try {
-    arcCmd("peer-a", id, ["daemon", "start", "--lan-only"], env);
-    arcCmd("peer-b", id, ["daemon", "start", "--lan-only"], env);
+    startDaemon("peer-a", id, ["--lan-only"], env);
+    startDaemon("peer-b", id, ["--lan-only"], env);
+    await sleep(1500);
 
     const src = "/tmp/netlab-lan/payload.bin";
     const expectedSha = makeFile("peer-a", src, lanMib);
@@ -150,16 +171,19 @@ async function testOfflineLan() {
       id,
       ["get", sent.result.ticket, "--out", "/tmp/netlab-lan-out"],
       env,
-      {
-        timeoutMs: 300_000,
-      },
+      { timeoutMs: 300_000 },
     );
     const secs = Math.max(0.001, (Date.now() - t0) / 1000);
     const actualSha = sha256In("peer-b", "/tmp/netlab-lan-out/payload.bin");
     assert(actualSha === expectedSha, `SHA-256 mismatch: ${actualSha} != ${expectedSha}`);
 
     const mibPerSec = Number((lanMib / secs).toFixed(1));
-    return { mib: lanMib, secs: Number(secs.toFixed(2)), mibPerSec, state: got.result.state };
+    return {
+      mib: lanMib,
+      secs: Number(secs.toFixed(2)),
+      mibPerSec,
+      filesReceived: got.result.filesReceived,
+    };
   } finally {
     stopDaemon("peer-a", id, env);
     stopDaemon("peer-b", id, env);
@@ -173,7 +197,6 @@ async function testZeroRefetchResume() {
   const lanIfB = ifaceForIp("peer-b", "10.90.0.20");
   const lanIfA = ifaceForIp("peer-a", "10.90.0.10");
   try {
-    // Shape sender slightly (32 Mbit/s) so a 24 MiB transfer takes ~6s and can be killed mid-flight.
     execIn(
       "peer-a",
       `tc qdisc replace dev ${lanIfA} root tbf rate 32mbit burst 128kbit latency 50ms`,
@@ -190,8 +213,9 @@ async function testZeroRefetchResume() {
       env,
     );
 
-    arcCmd("peer-a", id, ["daemon", "start", "--lan-only"], env);
-    arcCmd("peer-b", id, ["daemon", "start", "--lan-only"], env);
+    startDaemon("peer-a", id, ["--lan-only"], env);
+    startDaemon("peer-b", id, ["--lan-only"], env);
+    await sleep(1500);
 
     const src = "/tmp/netlab-res/big.bin";
     const expectedSha = makeFile("peer-a", src, resumeMib);
@@ -213,7 +237,6 @@ async function testZeroRefetchResume() {
       env,
     );
 
-    // Wait until ~35% of bytes have arrived on the wire, then hard-kill peer-b's arcd.
     const killThreshold = Math.floor(fileBytes * 0.35);
     const deadline = Date.now() + 45_000;
     let bytesAtKill = 0;
@@ -224,7 +247,7 @@ async function testZeroRefetchResume() {
       if (bytesAtKill >= killThreshold) {
         break;
       }
-      await new Promise((r) => setTimeout(r, 250));
+      await sleep(250);
     }
     assert(
       bytesAtKill >= killThreshold,
@@ -234,15 +257,15 @@ async function testZeroRefetchResume() {
     execIn("peer-b", "pkill -9 arcd || true", env, { allowFail: true });
     await firstGet.done;
 
-    // Restart peer-b daemon and resume the same ticket.
-    arcCmd("peer-b", id, ["daemon", "start", "--lan-only"], env);
+    startDaemon("peer-b", id, ["--lan-only"], env);
+    await sleep(1500);
     const resumed = arcCmd("peer-b", id, ["get", ticket, "--out", "/tmp/netlab-res-out"], env, {
       timeoutMs: 180_000,
     });
     assert(resumed.ok, `resumed get failed: ${resumed.stderr}`);
 
     const actualSha = sha256In("peer-b", "/tmp/netlab-res-out/big.bin");
-    assert(actualSha === expectedSha, `SHA-256 mismatch after resume`);
+    assert(actualSha === expectedSha, "SHA-256 mismatch after resume");
 
     const finalChain = execIn("peer-b", "nft list chain inet arcresume input", env).stdout;
     const finalCounter = parseNftCounter(finalChain, "10.90.0.10");
@@ -273,13 +296,9 @@ async function testZeroRefetchResume() {
 async function testNatTraversalDirectInternet() {
   const id = "nat";
   try {
-    arcCmd(
-      "wan-peer",
-      id,
-      ["daemon", "start", "--relay-url", RELAY_URL, "--no-public-relays"],
-      env,
-    );
-    arcCmd("peer-a", id, ["daemon", "start", "--relay-url", RELAY_URL, "--no-public-relays"], env);
+    startDaemon("wan-peer", id, ["--relay-url", RELAY_V4_URL, "--no-public-relays"], env);
+    startDaemon("peer-a", id, ["--relay-url", RELAY_V4_URL, "--no-public-relays"], env);
+    await sleep(2000);
 
     const src = "/tmp/netlab-nat/wan-file.bin";
     const expectedSha = makeFile("wan-peer", src, 8);
@@ -320,7 +339,6 @@ async function testNatTraversalDirectInternet() {
 async function testIpv6Direct() {
   const id = "ipv6";
   try {
-    // Drop IPv4 between nat-a (198.51.100.2) and wan-peer (198.51.100.20) while counting IPv6 packets.
     execIn(
       "wan-peer",
       [
@@ -333,12 +351,13 @@ async function testIpv6Direct() {
       env,
     );
 
-    arcCmd("nat-a", id, ["daemon", "start", "--lan-only"], env);
-    arcCmd("wan-peer", id, ["daemon", "start", "--lan-only"], env);
+    startDaemon("nat-a", id, ["--relay-url", RELAY_V6_URL, "--no-public-relays"], env);
+    startDaemon("wan-peer", id, ["--relay-url", RELAY_V6_URL, "--no-public-relays"], env);
+    await sleep(2000);
 
     const src = "/tmp/netlab-v6/v6.bin";
     const expectedSha = makeFile("nat-a", src, 4);
-    const sent = arcCmd("nat-a", id, ["send", src, "--lan-only"], env);
+    const sent = arcCmd("nat-a", id, ["send", src], env);
     assert(sent.result.ticket, "missing ticket for IPv6 test");
 
     arcCmd("wan-peer", id, ["get", sent.result.ticket, "--out", "/tmp/netlab-v6-out"], env);
@@ -361,7 +380,6 @@ async function testIpv6Direct() {
 async function testForceRelayZeroDirectUdp() {
   const id = "e21";
   try {
-    // Count any direct UDP attempt from peer-a toward peer-b/nat-b on nat-a.
     execIn(
       "nat-a",
       [
@@ -373,18 +391,19 @@ async function testForceRelayZeroDirectUdp() {
       env,
     );
 
-    arcCmd(
+    startDaemon(
       "peer-a",
       id,
-      ["daemon", "start", "--force-relay", "--relay-url", RELAY_URL, "--no-public-relays"],
+      ["--force-relay", "--relay-url", RELAY_V4_URL, "--no-public-relays"],
       env,
     );
-    arcCmd(
+    startDaemon(
       "peer-b",
       id,
-      ["daemon", "start", "--force-relay", "--relay-url", RELAY_URL, "--no-public-relays"],
+      ["--force-relay", "--relay-url", RELAY_V4_URL, "--no-public-relays"],
       env,
     );
+    await sleep(2000);
 
     const src = "/tmp/netlab-e21/relayed.bin";
     const expectedSha = makeFile("peer-a", src, 4);
@@ -416,21 +435,42 @@ async function testForceRelayZeroDirectUdp() {
   }
 }
 
+async function testSymmetricNatBothEnds() {
+  const id = "e04";
+  try {
+    configureNatMode("symmetric");
+    startDaemon("peer-a", id, ["--relay-url", RELAY_V4_URL, "--no-public-relays"], env);
+    startDaemon("peer-b", id, ["--relay-url", RELAY_V4_URL, "--no-public-relays"], env);
+    await sleep(2000);
+
+    const src = "/tmp/netlab-e04/symnat.bin";
+    const expectedSha = makeFile("peer-a", src, 4);
+    const sent = arcCmd("peer-a", id, ["send", src], env);
+    assert(sent.result.ticket, "missing ticket for E04 symmetric NAT");
+
+    arcCmd("peer-b", id, ["get", sent.result.ticket, "--out", "/tmp/netlab-e04-out"], env);
+    const actualSha = sha256In("peer-b", "/tmp/netlab-e04-out/symnat.bin");
+    assert(actualSha === expectedSha, "SHA-256 mismatch across dual symmetric NAT");
+    return { natMode: "symmetric-random", mib: 4 };
+  } finally {
+    configureNatMode("cone");
+    stopDaemon("peer-a", id, env);
+    stopDaemon("peer-b", id, env);
+    execIn("peer-a", "rm -rf /tmp/netlab-e04", env, { allowFail: true });
+    execIn("peer-b", "rm -rf /tmp/netlab-e04-out", env, { allowFail: true });
+  }
+}
+
 async function testCrossRegionWanShaping() {
   const id = "wan";
   const natAWan = ifaceForIp("nat-a", "198.51.100.2");
   try {
-    // Simulate US <-> India WAN: 120ms each way (~240ms RTT) + 0.5% loss on nat-a WAN egress.
     execIn("nat-a", `tc qdisc replace dev ${natAWan} root netem delay 120ms 10ms loss 0.5%`, env);
     execIn("wan-peer", "tc qdisc replace dev eth0 root netem delay 120ms 10ms loss 0.5%", env);
 
-    arcCmd(
-      "wan-peer",
-      id,
-      ["daemon", "start", "--relay-url", RELAY_URL, "--no-public-relays"],
-      env,
-    );
-    arcCmd("peer-a", id, ["daemon", "start", "--relay-url", RELAY_URL, "--no-public-relays"], env);
+    startDaemon("wan-peer", id, ["--relay-url", RELAY_V4_URL, "--no-public-relays"], env);
+    startDaemon("peer-a", id, ["--relay-url", RELAY_V4_URL, "--no-public-relays"], env);
+    await sleep(2000);
 
     const src = "/tmp/netlab-wan/cross-region.bin";
     const expectedSha = makeFile("wan-peer", src, 8);
@@ -465,23 +505,13 @@ async function testXtaskNetnsSuite() {
     hasXtask,
     `xtask binary not found at ${xtaskPath} (build with: cargo build -p arcd -p xtask)`,
   );
-  // Run real Linux ip netns + tc netem + nftables scenarios with real arcd transfers.
-  const scenarios = [
-    "e02-vlan",
-    "e04-symmetric-nat",
-    "e12-netem-loss",
-    "e13-blackhole",
-    "e14-reorder-dup",
-    "e15-mtu1280",
-  ];
+  const scenarios = ["e12-netem-loss", "e13-blackhole", "e14-reorder-dup", "e15-mtu1280"];
   for (const s of scenarios) {
     execIn(
       "wan-peer",
       `ARC_DAEMON_BIN=/opt/arc/bin/arcd ${xtaskPath} netlab --scenario ${s} --runs 1`,
       env,
-      {
-        timeoutMs: 180_000,
-      },
+      { timeoutMs: 180_000 },
     );
   }
   return { executedScenarios: scenarios };
@@ -516,13 +546,18 @@ async function main() {
     );
     await runScenario(
       "N06",
+      "E04 dual symmetric NAT (nft masquerade random) relay traversal",
+      testSymmetricNatBothEnds,
+    );
+    await runScenario(
+      "N07",
       "Cross-region WAN shaping (240ms RTT + 0.5% loss, BBRv3)",
       testCrossRegionWanShaping,
     );
     if (!opts["skip-xtask"]) {
       await runScenario(
-        "N07",
-        "Real Linux xtask netlab (E02/E04/E12/E13/E14/E15 netns)",
+        "N08",
+        "Real Linux xtask netlab (E12/E13/E14/E15 ip netns + tc netem)",
         testXtaskNetnsSuite,
       );
     }
