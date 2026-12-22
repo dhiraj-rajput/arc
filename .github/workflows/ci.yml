@@ -298,7 +298,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo build --locked -p arcd
       - name: Run two-daemon E2E on macOS
-        run: ARC_DAEMON_BIN="$PWD/target/debug/arcd" node scripts/e2e-two-daemons.mjs --big-mib 64 --interrupt-mib 128
+        # macOS 15+ GitHub VMs restrict local multicast mDNS for unsigned CLI binaries; run hybrid mode on macOS.
+        run: ARC_DAEMON_BIN="$PWD/target/debug/arcd" node scripts/e2e-two-daemons.mjs --mode hybrid --big-mib 64 --interrupt-mib 128
 
   # Eight release builds are slow, so they run on main and on request, not on every pull request.
   build-packages:

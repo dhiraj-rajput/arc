@@ -1,0 +1,53 @@
+[package]
+name = "arc-fuzz"
+version = "0.1.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arc-proto = { path = "../crates/arc-proto" }
+arc-safety = { path = "../crates/arc-safety" }
+arc-ipc = { path = "../crates/arc-ipc", default-features = false }
+tokio = { version = "1", features = ["rt", "io-util"] }
+
+[[bin]]
+name = "ticket_decode"
+path = "fuzz_targets/ticket_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_frame_decode"
+path = "fuzz_targets/wire_frame_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sanitize_path"
+path = "fuzz_targets/sanitize_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "arcignore_parse"
+path = "fuzz_targets/arcignore_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc_line_parse"
+path = "fuzz_targets/ipc_line_parse.rs"
+test = false
+doc = false
+bench = false

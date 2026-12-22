@@ -16,8 +16,10 @@ const { values: opts } = parseArgs({
   options: {
     "big-mib": { type: "string", default: "256" },
     "interrupt-mib": { type: "string", default: "512" },
+    mode: { type: "string", default: "lan-only" },
   },
 });
+const modeArgs = opts.mode === "hybrid" ? [] : ["--lan-only"];
 const cli = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../packages/arc-share/dist/cli.js",
@@ -134,9 +136,9 @@ function sameFile(expected, actual) {
 const checks = [];
 const check = (name, fn) => checks.push({ name, fn });
 
-check("daemons start in LAN-only mode", async () => {
-  await ok(alice, ["daemon", "start", "--lan-only"]);
-  await ok(bob, ["daemon", "start", "--lan-only"]);
+check(`daemons start in ${opts.mode} mode`, async () => {
+  await ok(alice, ["daemon", "start", ...modeArgs]);
+  await ok(bob, ["daemon", "start", ...modeArgs]);
 });
 
 check("doctor reports no failures", async () => {
@@ -149,7 +151,7 @@ check("send and get one file using relative paths", async () => {
   // Run from a folder other than the one the daemons were started in.
   const cwd = path.join(alice.work, "elsewhere");
   fs.mkdirSync(cwd, { recursive: true });
-  const sent = await ok(alice, ["send", "../one.bin", "--lan-only"], { cwd });
+  const sent = await ok(alice, ["send", "../one.bin", ...modeArgs], { cwd });
   await ok(bob, ["get", sent.ticket, "--out", "inbox-one"]);
   sameFile(src, path.join(bob.work, "inbox-one", "one.bin"));
 });
@@ -157,7 +159,7 @@ check("send and get one file using relative paths", async () => {
 check("folder keeps its name and layout", async () => {
   const a = write(path.join(alice.work, "photos", "a.txt"), "alpha");
   const b = write(path.join(alice.work, "photos", "sub", "b.bin"), randomBytes(4096));
-  const sent = await ok(alice, ["send", path.join(alice.work, "photos"), "--lan-only"]);
+  const sent = await ok(alice, ["send", path.join(alice.work, "photos"), ...modeArgs]);
   const out = path.join(bob.work, "inbox-folder");
   await ok(bob, ["get", sent.ticket, "--out", out]);
   sameFile(a, path.join(out, "photos", "a.txt"));
@@ -169,7 +171,7 @@ check("folder keeps its name and layout", async () => {
 check("several paths in one send", async () => {
   const a = write(path.join(alice.work, "m1.txt"), "first");
   const b = write(path.join(alice.work, "m2.txt"), "second");
-  const sent = await ok(alice, ["send", a, b, "--lan-only"]);
+  const sent = await ok(alice, ["send", a, b, ...modeArgs]);
   const out = path.join(bob.work, "inbox-multi");
   await ok(bob, ["get", sent.ticket, "--out", out]);
   sameFile(a, path.join(out, "m1.txt"));
@@ -179,7 +181,7 @@ check("several paths in one send", async () => {
 check("large file transfers and verifies", async () => {
   const mib = Number(opts["big-mib"]);
   const src = writeRandom(path.join(alice.work, "big.bin"), mib);
-  const sent = await ok(alice, ["send", src, "--lan-only"], { timeoutMs: 600_000 });
+  const sent = await ok(alice, ["send", src, ...modeArgs], { timeoutMs: 600_000 });
   const out = path.join(bob.work, "inbox-big");
   await ok(bob, ["get", sent.ticket, "--out", out], { timeoutMs: 600_000 });
   const received = path.join(out, "big.bin");
@@ -191,7 +193,7 @@ check("name collision keeps both files and verifies the new one", async () => {
   const out = path.join(bob.work, "inbox-collide");
   write(path.join(out, "clash.txt"), "already here");
   write(path.join(alice.work, "clash.txt"), "incoming");
-  const sent = await ok(alice, ["send", "clash.txt", "--lan-only"]);
+  const sent = await ok(alice, ["send", "clash.txt", ...modeArgs]);
   await ok(bob, ["get", sent.ticket, "--out", out]);
   assert(fs.readFileSync(path.join(out, "clash.txt"), "utf8") === "already here", "overwritten");
   const published = path.join(out, "clash (1).txt");
@@ -268,7 +270,7 @@ check("pending offers survive a daemon restart", async () => {
   const before = (await ok(bob, ["offers", "ls"])).offers.length;
   assert(before > 0, "no pending offer to test with");
   await ok(bob, ["daemon", "stop"]);
-  await ok(bob, ["daemon", "start", "--lan-only"]);
+  await ok(bob, ["daemon", "start", ...modeArgs]);
   const after = (await ok(bob, ["offers", "ls"])).offers.length;
   assert(after === before, `before=${before} after=${after}`);
 });
@@ -296,8 +298,8 @@ check("an offer to an offline contact is delivered later", async () => {
   assert(sent.state === "deferred", `state ${sent.state}`);
   // The retry has to survive a restart of the sender too.
   await ok(alice, ["daemon", "stop"]);
-  await ok(bob, ["daemon", "start", "--lan-only"]);
-  await ok(alice, ["daemon", "start", "--lan-only"]);
+  await ok(bob, ["daemon", "start", ...modeArgs]);
+  await ok(alice, ["daemon", "start", ...modeArgs]);
   let offer;
   for (let i = 0; i < 90 && !offer; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
@@ -314,7 +316,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Shares a fresh file of `--interrupt-mib` and returns what is needed to interrupt its download. */
 async function startInterruptibleGet(name) {
   const src = writeRandom(path.join(alice.work, `${name}.bin`), Number(opts["interrupt-mib"]));
-  const sent = await ok(alice, ["send", src, "--lan-only"], { timeoutMs: 600_000 });
+  const sent = await ok(alice, ["send", src, ...modeArgs], { timeoutMs: 600_000 });
   const out = path.join(bob.work, `inbox-${name}`);
   const getArgs = ["get", sent.ticket, "--out", out];
   // A ticket download is tracked under the first 16 bytes of its root hash.
@@ -367,7 +369,7 @@ check("a download survives kill -9 of the receiving daemon", async () => {
   const interrupted = await run.download;
   assert(interrupted.code !== 0, "get succeeded although the daemon was killed");
   assert(!fs.existsSync(run.received), "partial file published");
-  await ok(bob, ["daemon", "start", "--lan-only"]);
+  await ok(bob, ["daemon", "start", ...modeArgs]);
   await ok(bob, run.getArgs, { timeoutMs: 600_000 });
   sameFile(run.src, run.received);
 });
@@ -380,7 +382,7 @@ check("a killed daemon restarts its download by itself", async () => {
   const { pid } = await ok(bob, ["daemon", "status"]);
   process.kill(pid, "SIGKILL");
   await run.download;
-  await ok(bob, ["daemon", "start", "--lan-only"]);
+  await ok(bob, ["daemon", "start", ...modeArgs]);
   for (let i = 0; i < 600 && !fs.existsSync(run.received); i += 1) {
     await sleep(1_000);
   }
