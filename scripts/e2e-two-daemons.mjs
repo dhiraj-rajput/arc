@@ -139,6 +139,10 @@ const check = (name, fn) => checks.push({ name, fn });
 check(`daemons start in ${opts.mode} mode`, async () => {
   await ok(alice, ["daemon", "start", ...modeArgs]);
   await ok(bob, ["daemon", "start", ...modeArgs]);
+  if (opts.mode === "hybrid") {
+    // Allow initial iroh home-relay + pkarr DNS address publication before the first ticket fetch.
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+  }
 });
 
 check("doctor reports no failures", async () => {
