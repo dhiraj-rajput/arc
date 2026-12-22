@@ -122,10 +122,9 @@ fn embedded_ipc_path(data_dir: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let pid = std::process::id();
-        let hash = data_dir
-            .to_string_lossy()
-            .bytes()
-            .fold(0_u64, |acc, b| acc.wrapping_mul(31).wrapping_add(u64::from(b)));
+        let hash = data_dir.to_string_lossy().bytes().fold(0_u64, |acc, b| {
+            acc.wrapping_mul(31).wrapping_add(u64::from(b))
+        });
         PathBuf::from(format!(r"\\.\pipe\arc-ffi-{pid}-{hash:x}"))
     }
 }
@@ -274,7 +273,12 @@ mod tests {
 
         let whoami = node.rpc_json(r#"{"jsonrpc":"2.0","id":2,"method":"identity.whoami"}"#);
         let whoami_val: serde_json::Value = serde_json::from_str(&whoami).unwrap();
-        assert!(whoami_val["result"]["handle"].as_str().unwrap().starts_with('@'));
+        assert!(
+            whoami_val["result"]["handle"]
+                .as_str()
+                .unwrap()
+                .starts_with('@')
+        );
 
         let events = node.poll_events_json();
         assert!(events.starts_with('['));

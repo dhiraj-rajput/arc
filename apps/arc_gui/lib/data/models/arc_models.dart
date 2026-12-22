@@ -1,4 +1,5 @@
 /// Immutable domain models mirroring the `arc-ipc` JSON-RPC 2.0 schema.
+library;
 
 class ArcWhoami {
   const ArcWhoami({

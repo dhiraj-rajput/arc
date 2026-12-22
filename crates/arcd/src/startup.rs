@@ -96,6 +96,24 @@ fn apply_persisted_transport_limits(transport: &IrohTransport, store: &ArcStore)
     }
 }
 
+async fn bind_transport_or_cleanup_ipc(
+    iroh_cfg: IrohConfig,
+    store: Arc<ArcStore>,
+    ipc_path: &Path,
+) -> anyhow::Result<IrohTransport> {
+    match IrohTransport::bind_with_store(iroh_cfg, store).await {
+        Ok(t) => Ok(t),
+        Err(err) => {
+            #[cfg(unix)]
+            {
+                let _ = std::fs::remove_file(ipc_path);
+            }
+            let _ = ipc_path;
+            Err(err).context("failed to bind IrohTransport")
+        }
+    }
+}
+
 /// Starts `arcd` using an explicitly injected [`ArcStore`] (for deterministic tests),
 /// or opens `data_dir.join("arc.redb")` when `injected_store` is `None`.
 pub async fn start_daemon_with_store(
@@ -127,18 +145,7 @@ pub async fn start_daemon_with_store(
         .with_context(|| format!("failed to bind IPC endpoint `{}`", ipc_path.display()))?;
 
     let iroh_cfg = build_iroh_config(&config, &data_dir, identity.device_secret_bytes());
-
-    let transport = match IrohTransport::bind_with_store(iroh_cfg, Arc::clone(&store)).await {
-        Ok(t) => t,
-        Err(err) => {
-            drop(listener);
-            #[cfg(unix)]
-            {
-                let _ = std::fs::remove_file(&ipc_path);
-            }
-            return Err(err).context("failed to bind IrohTransport");
-        }
-    };
+    let transport = bind_transport_or_cleanup_ipc(iroh_cfg, Arc::clone(&store), &ipc_path).await?;
     apply_persisted_transport_limits(&transport, &store);
 
     let events = DaemonEventSink::with_transport(transport.clone());
