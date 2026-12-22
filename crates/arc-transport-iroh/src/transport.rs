@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,7 +11,7 @@ use arc_core::{EndpointId, UploadReport};
 use arc_proto::WireMessage;
 use arc_storage::ArcStore;
 use iroh::{
-    Endpoint, EndpointAddr, address_lookup::memory::MemoryLookup, endpoint::presets,
+    Endpoint, EndpointAddr, RelayUrl, address_lookup::memory::MemoryLookup, endpoint::presets,
     protocol::Router,
 };
 use iroh_blobs::{BlobsProtocol, api::downloader::Downloader, store::fs::FsStore};
@@ -242,6 +243,29 @@ impl IrohTransport {
         Ok(())
     }
 
+    /// Seeds configured custom relay URL(s) into [`MemoryLookup`] for `peer` so peers sharing
+    /// a self-hosted relay can dial each other even without public pkarr DNS resolution.
+    pub(crate) fn hint_configured_relays_for_peer(&self, peer: EndpointId) {
+        if self.inner.mode == NetworkMode::LanOnly || self.inner.relay_urls.is_empty() {
+            return;
+        }
+        let Ok(ep_id) = iroh::EndpointId::from_bytes(&peer) else {
+            return;
+        };
+        let addrs: Vec<iroh::TransportAddr> = self
+            .inner
+            .relay_urls
+            .iter()
+            .filter_map(|raw| RelayUrl::from_str(raw.trim()).ok())
+            .map(iroh::TransportAddr::Relay)
+            .collect();
+        if !addrs.is_empty() {
+            self.inner
+                .memory_lookup
+                .add_endpoint_info(EndpointAddr::from_parts(ep_id, addrs));
+        }
+    }
+
     /// Sends a raw `arc/1` [`WireMessage`] directly to `peer` (e.g., `PairInit` / `PairResponse` / `PairConfirm`).
     pub async fn send_wire_direct(
         &self,
@@ -251,6 +275,7 @@ impl IrohTransport {
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(TransportError::Shutdown);
         }
+        self.hint_configured_relays_for_peer(peer);
         send_wire_over_endpoint(
             &self.inner.endpoint,
             peer,

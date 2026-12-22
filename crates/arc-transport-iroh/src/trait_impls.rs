@@ -67,6 +67,9 @@ impl Transport for IrohTransport {
                     ));
                 }
             }
+            if !lan_only {
+                self.hint_configured_relays_for_peer(peer);
+            }
             send_wire_over_endpoint(
                 &self.inner.endpoint,
                 peer,
@@ -155,6 +158,7 @@ impl DataPlane for IrohTransport {
             if self.inner.shut_down.load(Ordering::SeqCst) {
                 return Err(CoreError::from(TransportError::Shutdown));
             }
+            self.hint_configured_relays_for_peer(ticket.endpoint_id);
             let store = self.store();
             let ctx = FetchContext {
                 endpoint: &self.inner.endpoint,
@@ -182,6 +186,7 @@ impl DataPlane for IrohTransport {
             if self.inner.shut_down.load(Ordering::SeqCst) {
                 return Err(CoreError::from(TransportError::Shutdown));
             }
+            self.hint_configured_relays_for_peer(peer);
             let store = self.store();
             let ctx = FetchContext {
                 endpoint: &self.inner.endpoint,
