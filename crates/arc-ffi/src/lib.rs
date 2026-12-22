@@ -137,11 +137,9 @@ fn error_json(code: i32, message: &str) -> String {
     })
 }
 
-fn into_c_string(s: String) -> *mut c_char {
+fn into_c_string(s: &str) -> *mut c_char {
     let sanitized = s.replace('\0', "");
-    CString::new(sanitized)
-        .map(CString::into_raw)
-        .unwrap_or(std::ptr::null_mut())
+    CString::new(sanitized).map_or(std::ptr::null_mut(), CString::into_raw)
 }
 
 /// Opaque FFI handle returned by [`arc_ffi_start`] and freed by [`arc_ffi_stop`].
@@ -191,7 +189,7 @@ pub unsafe extern "C" fn arc_ffi_rpc(
     request_json_utf8: *const c_char,
 ) -> *mut c_char {
     if handle.is_null() || request_json_utf8.is_null() {
-        return into_c_string(error_json(RPC_PARSE_ERROR, "null FFI argument"));
+        return into_c_string(&error_json(RPC_PARSE_ERROR, "null FFI argument"));
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Validated non-null pointers per FFI contract.
@@ -200,11 +198,11 @@ pub unsafe extern "C" fn arc_ffi_rpc(
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let raw = unsafe { CStr::from_ptr(request_json_utf8) };
         match raw.to_str() {
-            Ok(req) => into_c_string(h.node.rpc_json(req)),
-            Err(_) => into_c_string(error_json(RPC_PARSE_ERROR, "request is not valid UTF-8")),
+            Ok(req) => into_c_string(&h.node.rpc_json(req)),
+            Err(_) => into_c_string(&error_json(RPC_PARSE_ERROR, "request is not valid UTF-8")),
         }
     }));
-    result.unwrap_or_else(|_| into_c_string(error_json(RPC_INTERNAL_ERROR, "FFI panic")))
+    result.unwrap_or_else(|_| into_c_string(&error_json(RPC_INTERNAL_ERROR, "FFI panic")))
 }
 
 /// Drains buffered notification events since the last poll as a JSON array string (`[]` when empty).
@@ -216,15 +214,15 @@ pub unsafe extern "C" fn arc_ffi_rpc(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arc_ffi_poll_events(handle: *mut ArcFfiHandle) -> *mut c_char {
     if handle.is_null() {
-        return into_c_string("[]".to_owned());
+        return into_c_string("[]");
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Validated non-null handle per FFI contract.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let h = unsafe { &*handle };
-        into_c_string(h.node.poll_events_json())
+        into_c_string(&h.node.poll_events_json())
     }));
-    result.unwrap_or_else(|_| into_c_string("[]".to_owned()))
+    result.unwrap_or_else(|_| into_c_string("[]"))
 }
 
 /// Frees a UTF-8 C string returned by [`arc_ffi_rpc`] or [`arc_ffi_poll_events`].
