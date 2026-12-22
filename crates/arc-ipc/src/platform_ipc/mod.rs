@@ -119,15 +119,30 @@ impl LocalIpcListener {
     pub async fn accept(&mut self) -> Result<LocalIpcStream, IpcError> {
         #[cfg(unix)]
         {
-            let (stream, _addr) = self.inner.accept().await?;
-            let cred = stream.peer_cred()?;
-            if cred.uid() != self.expected_uid {
-                return Err(IpcError::UnauthorizedPeer {
-                    peer_uid: cred.uid(),
-                    expected_uid: self.expected_uid,
-                });
+            loop {
+                let (stream, _addr) = self.inner.accept().await?;
+                let cred = match stream.peer_cred() {
+                    Ok(cred) => cred,
+                    // On macOS/BSD, `getpeereid` returns `ENOTCONN`/`ECONNRESET` if a short-lived
+                    // peer (e.g., `bind()` liveness probe) disconnects before `accept()` runs.
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::NotConnected | io::ErrorKind::ConnectionReset
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(err) => return Err(IpcError::Io(err)),
+                };
+                if cred.uid() != self.expected_uid {
+                    return Err(IpcError::UnauthorizedPeer {
+                        peer_uid: cred.uid(),
+                        expected_uid: self.expected_uid,
+                    });
+                }
+                return Ok(LocalIpcStream::Unix(stream));
             }
-            Ok(LocalIpcStream::Unix(stream))
         }
         #[cfg(windows)]
         {

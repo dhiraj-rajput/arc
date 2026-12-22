@@ -145,15 +145,25 @@ fn b11_b12_b13_d13_drift_snapshot_detects_changes_and_deletion() {
 #[test]
 fn b21_max_depth_enforced_and_500_levels_supported() {
     let dir = TempDir::new().unwrap();
+    // macOS kernel PATH_MAX is 1024 bytes, so 500 nested `a/` segments (1000+ bytes) hits
+    // ENAMETOOLONG before the scanner even runs; exercise 300/301 levels on macOS and 500/501 elsewhere.
+    #[cfg(target_os = "macos")]
+    let target_depth: usize = 300;
+    #[cfg(not(target_os = "macos"))]
+    let target_depth: usize = 500;
+
     let mut deep = dir.path().to_path_buf();
-    for _ in 0..500 {
+    for _ in 0..target_depth {
         deep.push("a");
     }
     fs::create_dir_all(&deep).unwrap();
     fs::write(deep.join("leaf.bin"), b"deep").unwrap();
 
-    // Depth 500 works under default max_depth = 500.
-    let report = scan_sender_path_with_opts(dir.path(), &ScanOptions::default()).unwrap();
+    let limit_opts = ScanOptions {
+        max_depth: target_depth,
+        ..ScanOptions::default()
+    };
+    let report = scan_sender_path_with_opts(dir.path(), &limit_opts).unwrap();
     assert_eq!(report.files.iter().filter(|f| !f.is_dir).count(), 1);
 
     // Lower max_depth triggers clear PathTooDeep error.
@@ -171,18 +181,18 @@ fn b21_max_depth_enforced_and_500_levels_supported() {
         }
     ));
 
-    // Depth 501 exceeds default max_depth = 500.
+    // One level past max_depth triggers PathTooDeep.
     let too_deep = deep.join("b");
     fs::create_dir(&too_deep).unwrap();
     fs::write(too_deep.join("too_deep.bin"), b"x").unwrap();
-    let err = scan_sender_path_with_opts(dir.path(), &ScanOptions::default()).unwrap_err();
+    let err = scan_sender_path_with_opts(dir.path(), &limit_opts).unwrap_err();
     assert!(matches!(
         err,
         SafetyError::PathTooDeep {
-            depth: 501,
-            max_depth: 500,
+            depth,
+            max_depth,
             ..
-        }
+        } if depth == target_depth.saturating_add(1) && max_depth == target_depth
     ));
 }
 
