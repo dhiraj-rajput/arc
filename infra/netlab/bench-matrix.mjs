@@ -227,7 +227,8 @@ async function runArcTransferSeries({
       const sendRes = arcCmd(senderSvc, tag, ["send", srcPath], env, {
         timeoutMs: 180_000,
       });
-      const ticket = sendRes.events.find((e) => e.ticket)?.ticket;
+      const ticket =
+        sendRes.result?.ticket ?? sendRes.lines?.find((e) => typeof e.ticket === "string")?.ticket;
       assert(ticket, `arc send failed for ${tag} run ${i}`);
 
       const tXfer0 = Date.now();
@@ -237,8 +238,12 @@ async function runArcTransferSeries({
       const xferSecs = Math.max((Date.now() - tXfer0) / 1000, 0.001);
       const totalSecs = Math.max((Date.now() - tTotal0) / 1000, 0.001);
 
-      const routeEv = getRes.events.find((e) => e.type === "route" && e.route);
-      if (routeEv) route = routeEv.route;
+      const routeEv = getRes.lines?.find(
+        (e) =>
+          (e.type === "event" && e.event === "route.changed" && e.params?.route) ||
+          (e.type === "route" && e.route),
+      );
+      if (routeEv) route = routeEv.params?.route ?? routeEv.route ?? route;
 
       if (expectedSha && fileName) {
         const gotSha = sha256In(recvSvc, `${outDir}/${fileName}`);
