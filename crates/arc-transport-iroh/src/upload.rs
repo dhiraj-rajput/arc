@@ -28,7 +28,7 @@ fn is_revoked(revoked_hashes: &Mutex<HashSet<[u8; 32]>>, hash: &[u8; 32]) -> boo
 }
 
 fn spawn_get_handler(
-    msg: iroh_blobs::provider::events::GetRequestReceived,
+    msg: iroh_blobs::provider::events::RequestReceived<GetRequest>,
     hash_bytes: [u8; 32],
     peer: Option<EndpointId>,
     approvals: Arc<ApprovalRegistry>,

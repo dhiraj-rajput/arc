@@ -71,7 +71,9 @@ impl BandwidthLimiter {
             let wait = {
                 let mut guard = self.state.lock().await;
                 let now = Instant::now();
-                let elapsed = now.saturating_duration_since(guard.last_refill).as_secs_f64();
+                let elapsed = now
+                    .saturating_duration_since(guard.last_refill)
+                    .as_secs_f64();
                 guard.last_refill = now;
                 guard.tokens = (guard.tokens + elapsed * rate_f).min(burst_cap);
 

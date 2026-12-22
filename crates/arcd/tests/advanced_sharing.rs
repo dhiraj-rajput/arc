@@ -39,8 +39,11 @@ async fn phase8_manifest_browsing_approve_throttle_and_dedup_telemetry() {
 
     let sender = start_loopback_daemon(tmp.path(), "p8-sender").await;
     let recv = start_loopback_daemon(tmp.path(), "p8-recv").await;
-    sender.transport.add_peer_addr(recv.transport.endpoint_addr());
-    recv.transport.add_peer_addr(sender.transport.endpoint_addr());
+    sender
+        .transport
+        .add_peer_addr(recv.transport.endpoint_addr());
+    recv.transport
+        .add_peer_addr(sender.transport.endpoint_addr());
 
     let (mut s_r, mut s_w) = connect_and_handshake(&sender.ipc_path).await;
     let (mut r_r, mut r_w) = connect_and_handshake(&recv.ipc_path).await;
@@ -152,7 +155,10 @@ async fn phase8_manifest_browsing_approve_throttle_and_dedup_telemetry() {
     assert!(resp.allowed);
 
     let first_get = get_task.await.unwrap();
-    assert_eq!(first_get.bytes_received, u64::try_from(payload.len()).unwrap());
+    assert_eq!(
+        first_get.bytes_received,
+        u64::try_from(payload.len()).unwrap()
+    );
     assert_eq!(first_get.dedup_bytes, None);
 
     // 4. Second get of the same ticket hits local dedup and surfaces dedup_bytes!
