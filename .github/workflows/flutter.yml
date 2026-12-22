@@ -1,0 +1,71 @@
+name: Arc Flutter GUI
+
+on:
+  push:
+    branches: [main, refactor/modularity]
+    paths:
+      - "apps/arc_gui/**"
+      - "crates/arc-ffi/**"
+      - ".github/workflows/flutter.yml"
+  pull_request:
+    paths:
+      - "apps/arc_gui/**"
+      - "crates/arc-ffi/**"
+      - ".github/workflows/flutter.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  flutter-test-and-build:
+    name: Flutter Analyze, Tests, Linux Desktop & Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build & test embedded Rust FFI library (arc-ffi)
+        run: |
+          cargo test --locked -p arc-ffi
+          cargo build --locked --release -p arc-ffi
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Linux desktop build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Flutter pub get, analyze, and widget tests
+        working-directory: apps/arc_gui
+        run: |
+          flutter pub get
+          flutter analyze --fatal-infos
+          flutter test
+
+      - name: Scaffold platform folders & build Linux Desktop + Android Debug APK
+        working-directory: apps/arc_gui
+        run: |
+          flutter create --project-name arc_gui --org dev.arcshare --platforms=linux,android .
+          flutter build linux --release
+          flutter build apk --debug
+          stat -c '%s bytes  %n' build/app/outputs/flutter-apk/app-debug.apk

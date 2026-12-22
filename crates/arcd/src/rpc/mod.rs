@@ -55,6 +55,14 @@ use transfer::{
 pub(super) const MAX_RPC_ERROR_WIDTH: usize = 256;
 pub(super) const MAX_RPC_PATH_WIDTH: usize = 4096;
 
+/// Dispatches one JSON-RPC 2.0 request directly in-process (used by `crates/arc-ffi` on mobile).
+pub async fn dispatch_in_process(
+    ctx: &Arc<DaemonContext>,
+    req: JsonRpcRequest<serde_json::Value>,
+) -> serde_json::Value {
+    dispatch_request(ctx, req).await
+}
+
 pub(super) async fn dispatch_request(
     ctx: &Arc<DaemonContext>,
     req: JsonRpcRequest<serde_json::Value>,

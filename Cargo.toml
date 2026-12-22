@@ -10,6 +10,7 @@ members = [
     "crates/arc-ipc",
     "crates/arc-transport-iroh",
     "crates/arcd",
+    "crates/arc-ffi",
     "crates/arc-bench",
     "crates/xtask",
 ]
@@ -43,6 +44,7 @@ arc-notify = { path = "crates/arc-notify" }
 arc-core = { path = "crates/arc-core" }
 arc-ipc = { path = "crates/arc-ipc" }
 arc-transport-iroh = { path = "crates/arc-transport-iroh" }
+arcd = { path = "crates/arcd" }
 
 iroh = "1.6"
 iroh-blobs = { version = "0.105", default-features = false, features = ["fs-store"] }

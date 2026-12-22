@@ -45,6 +45,12 @@ pub struct StartedDaemon {
 }
 
 impl StartedDaemon {
+    /// Returns a reference to the shared [`DaemonContext`] (used by in-process FFI embeddings).
+    #[must_use]
+    pub const fn context(&self) -> &Arc<DaemonContext> {
+        &self.ctx
+    }
+
     /// Triggers graceful shutdown and waits for the daemon loop and transport to close cleanly.
     pub async fn shutdown(self) -> anyhow::Result<()> {
         self.ctx.request_shutdown();
@@ -77,6 +83,17 @@ fn build_iroh_config(config: &DaemonConfig, data_dir: &Path, secret: [u8; 32]) -
         iroh_cfg.congestion_controller = cc;
     }
     iroh_cfg
+}
+
+fn apply_persisted_transport_limits(transport: &IrohTransport, store: &ArcStore) {
+    for key in [
+        crate::rpc::CONFIG_MAX_UPLOAD_BPS,
+        crate::rpc::CONFIG_MAX_DOWNLOAD_BPS,
+    ] {
+        if let Ok(Some(rec)) = store.get_config(key) {
+            crate::rpc::apply_live_transport_config(transport, key, &rec.value_json);
+        }
+    }
 }
 
 /// Starts `arcd` using an explicitly injected [`ArcStore`] (for deterministic tests),
@@ -122,14 +139,7 @@ pub async fn start_daemon_with_store(
             return Err(err).context("failed to bind IrohTransport");
         }
     };
-    for key in [
-        crate::rpc::CONFIG_MAX_UPLOAD_BPS,
-        crate::rpc::CONFIG_MAX_DOWNLOAD_BPS,
-    ] {
-        if let Ok(Some(rec)) = store.get_config(key) {
-            crate::rpc::apply_live_transport_config(&transport, key, &rec.value_json);
-        }
-    }
+    apply_persisted_transport_limits(&transport, &store);
 
     let events = DaemonEventSink::with_transport(transport.clone());
     let engine = Arc::new(

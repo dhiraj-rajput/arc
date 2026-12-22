@@ -197,6 +197,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-ffi"
+version = "0.1.0"
+dependencies = [
+ "arc-ipc",
+ "arc-transport-iroh",
+ "arcd",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "arc-identity"
 version = "0.1.0"
 dependencies = [
