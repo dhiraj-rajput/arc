@@ -141,12 +141,7 @@ export function startDaemon(service, runId, arcdArgs, env) {
   const quoted = arcdArgs.map((a) => `'${String(a).replace(/'/g, "'\\''")}'`).join(" ");
   execIn(
     service,
-    [
-      `rm -f '${ipc}' '${logFile}'`,
-      `mkdir -p '${dataDir}'`,
-      `ARC_INSECURE_DEV_KEY=1 nohup /opt/arc/bin/arcd --data-dir '${dataDir}' --ipc-path '${ipc}' ${quoted} >'${logFile}' 2>&1 </dev/null &`,
-      `for i in $(seq 1 60); do [ -S '${ipc}' ] && exit 0; sleep 0.25; done; cat '${logFile}' >&2; exit 1`,
-    ].join(" && "),
+    `rm -f '${ipc}' '${logFile}' && mkdir -p '${dataDir}' && (ARC_INSECURE_DEV_KEY=1 nohup /opt/arc/bin/arcd --data-dir '${dataDir}' --ipc-path '${ipc}' ${quoted} >'${logFile}' 2>&1 </dev/null &); for i in $(seq 1 60); do [ -S '${ipc}' ] && exit 0; sleep 0.25; done; cat '${logFile}' >&2; exit 1`,
     env,
     { timeoutMs: 30_000 },
   );
