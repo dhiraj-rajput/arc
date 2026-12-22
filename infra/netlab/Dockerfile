@@ -1,11 +1,24 @@
-# Minimal Alpine netns/netem runner image (~15 MB total).
-# Build context assumes workspace root (`docker build -f infra/netlab/Dockerfile .`).
-FROM alpine:3.21
+# Multi-network Arc Netlab runtime image (Ubuntu 24.04 for exact glibc parity with ubuntu-latest CI builds).
+# Build: docker build -f infra/netlab/Dockerfile -t arc-netlab:local infra/netlab
+FROM ubuntu:24.04
 
-RUN apk add --no-cache iproute2 nftables ca-certificates \
-    && mkdir -p /var/lib/arc \
-    && chmod 0755 /var/lib/arc
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        iperf3 \
+        iproute2 \
+        nftables \
+        nodejs \
+        openssl \
+        procps \
+        rsync \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/lib/arc /opt/arc/bin /opt/arc/cli \
+    && chmod 0755 /var/lib/arc /opt/arc /opt/arc/bin /opt/arc/cli
 
 WORKDIR /var/lib/arc
 ENTRYPOINT ["/bin/sh", "-c"]
-CMD ["ip -V && tc -V && nft --version"]
+CMD ["ip -V && tc -V && nft --version && node --version"]

@@ -234,7 +234,7 @@ jobs:
       - run: node .github/scripts/smoke-install.mjs out/root/*.tgz out/platform/*.tgz
 
   phase3-netlab-and-relay:
-    name: Phase 3 Relay & Minimal Netlab Image
+    name: Phase 3 Relay & Docker Netlab Matrix
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -243,9 +243,25 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - run: docker compose -f infra/relay/docker-compose.yml config -q
+      - run: docker compose -f infra/netlab/docker-compose.yml config -q
       - run: docker build -f infra/netlab/Dockerfile -t arc-netlab:ci infra/netlab
+      - run: cargo build --locked -p arcd -p xtask
       - run: cargo run --locked -p xtask -- netlab --scenario all --dry-run
+      - name: Run Docker Network Lab matrix
+        run: >-
+          node infra/netlab/run-matrix.mjs
+          --bin-dir "$PWD/target/debug"
+          --cli-dir "$PWD/packages/arc-share/dist"
+          --lan-mib 64
+          --resume-mib 24
 
   # Eight release builds are slow, so they run on main and on request, not on every pull request.
   build-packages:

@@ -305,9 +305,11 @@ describe("terminal interface", () => {
     await ui.press("6");
     await ui.press("h");
     expect(ui.stdout.text).toContain("123456");
-    await until(() => ui.stdout.text.includes("tiger"));
+    await until(() => ui.stdout.text.includes("Do both screens show these words?"));
     expect(ui.stdout.text).toContain("tiger  lamp  river  coin");
+    await new Promise((r) => setTimeout(r, 25));
     await ui.press("y");
+    await until(() => ui.stdout.text.includes("Paired with @sam-1234"));
     expect(ui.calls).toContainEqual({
       method: "pair.confirm",
       params: { sessionId: "s1", accept: true },
@@ -341,7 +343,10 @@ describe("terminal interface", () => {
       params: { code: "654321", peerEndpointId: "ab".repeat(32) },
       timeoutMs: 0,
     });
+    await until(() => ui.stdout.text.includes("Do both screens show these words?"));
+    await new Promise((r) => setTimeout(r, 25));
     await ui.press("n");
+    await until(() => ui.stdout.text.includes("No contact was saved"));
     expect(ui.calls).toContainEqual({
       method: "pair.confirm",
       params: { sessionId: "s2", accept: false },

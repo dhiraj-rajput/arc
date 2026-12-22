@@ -109,8 +109,17 @@ fn c07_readonly_destination_rejected_before_download() {
 
     let dest = ro_dir.join("file.bin");
     let hash = *blake3::hash(b"abc").as_bytes();
-    let err = AtomicReceiverFile::create(&dest, 3, hash, |_| Ok(1_000_000)).unwrap_err();
-    assert!(matches!(err, SafetyError::DestinationReadOnly { .. }));
+    #[cfg(unix)]
+    {
+        let err = AtomicReceiverFile::create(&dest, 3, hash, |_| Ok(1_000_000)).unwrap_err();
+        assert!(matches!(err, SafetyError::DestinationReadOnly { .. }));
+    }
+    #[cfg(not(unix))]
+    {
+        // On Windows, folder FILE_ATTRIBUTE_READONLY is a shell display hint and still allows writes.
+        let recv = AtomicReceiverFile::create(&dest, 3, hash, |_| Ok(1_000_000)).unwrap();
+        drop(recv);
+    }
 
     // Restore write permission so TempDir cleanup succeeds cleanly.
     #[cfg(unix)]

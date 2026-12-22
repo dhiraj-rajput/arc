@@ -5,8 +5,8 @@
     "packages/*"
   ],
   "scripts": {
-    "biome:check": "biome check packages scripts .github/scripts infra/relay/measure-relay.mjs",
-    "biome:fix": "biome check --write packages scripts .github/scripts infra/relay/measure-relay.mjs",
+    "biome:check": "biome check packages scripts .github/scripts infra/relay/measure-relay.mjs infra/netlab",
+    "biome:fix": "biome check --write packages scripts .github/scripts infra/relay/measure-relay.mjs infra/netlab",
     "typecheck": "tsc --noEmit",
     "knip": "knip",
     "test": "vitest run",

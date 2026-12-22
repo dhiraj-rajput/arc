@@ -1,0 +1,9 @@
+# Local Docker Netlab HTTP-only iroh-relay v1.6.0 configuration.
+# Accessible on the isolated Docker `wan` bridge (198.51.100.10:3340 and [2001:db8:a4c::10]:3340).
+
+http_bind_addr = "[::]:3340"
+access = "everyone"
+
+[limits]
+accept_conn_limit = 200.0
+accept_conn_burst = 100
